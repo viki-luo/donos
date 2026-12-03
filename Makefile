@@ -41,7 +41,16 @@ SIZE := $(shell command -v llvm-size 2>/dev/null || command -v size 2>/dev/null 
 # 架构相关参数。base/ 的编译选项与架构无关，只有这一段随 ARCH 变化。
 # ---------------------------------------------------------------------
 ifeq ($(ARCH),x86_64)
-ARCH_CFLAGS := -mcmodel=kernel -mno-red-zone -mno-sse -mno-sse2 -mno-mmx \
+# `-mcmodel=kernel` 的语义是「代码与数据都在高半区 0xFFFF8000_00000000 附近」，
+# 它用 R_X86_64_32S 表达绝对地址。但本内核由链接脚本放在 1 MiB 低地址，
+# 而发行版 lld 会拒绝「32S 落在可合并段（.rodata.str1.1，SHF_MERGE）里的
+# 局部符号」—— 报 "relocation R_X86_64_32S cannot be used against local
+# symbol; recompile with -fPIC"。MSYS2 的 lld 23 恰好接受，于是同一棵树
+# 在本机能链、在 CI 上不能链。
+#
+# medium 模型：代码仍用 PC 相对，数据引用改为 64 位绝对，段名不变
+# （.rodata/.bss 仍被链接脚本按名字收集），任何地址都能链。
+ARCH_CFLAGS := -mcmodel=medium -mno-red-zone -mno-sse -mno-sse2 -mno-mmx \
                -mgeneral-regs-only
 QEMU        := qemu-system-x86_64
 QEMUFLAGS   := -m 256M -serial stdio -display none -no-reboot -no-shutdown
