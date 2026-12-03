@@ -65,7 +65,13 @@ CFLAGS    := --target=$(TARGET_TRIPLE) \
 
 # 用 clang 驱动链接，它会按 --target 选择 ELF 模式并使用 lld。
 # 直接调 ld.lld 在 MSYS2 上会误用 PE 驱动。
-LDFLAGS   := --target=$(TARGET_TRIPLE) -nostdlib -fuse-ld=lld \
+#
+# `-no-pie` 不能省：发行版（Ubuntu 的 clang/gcc）默认把可执行文件链成 PIE，
+# 而 PIE 里 `-mcmodel=kernel` 产生的 R_X86_64_32S 绝对重定位是非法的 ——
+# lld 会报 "relocation R_X86_64_32S cannot be used against local symbol;
+# recompile with -fPIC"。编译期的 -fno-pie 只影响代码生成，不改变链接器
+# 对输出类型的默认选择，所以必须在链接命令里再明确一次。
+LDFLAGS   := --target=$(TARGET_TRIPLE) -nostdlib -fuse-ld=lld -no-pie \
              -Wl,-T,arch/$(ARCH)/linker.ld -Wl,--no-rosegment \
              -Wl,-Map,$(BUILD)/kernel.map
 
