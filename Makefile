@@ -9,6 +9,10 @@
 #   make clean
 
 ARCH      ?= x86_64
+# 默认目标必须显式声明：配置文件里出现的第一条规则会成为默认目标，
+# 而配置戳规则排在 all 之前 —— 一旦忘记这一点，裸 `make` 只会生成戳，
+# 不编译任何东西，而子 make 的 `>/dev/null` 会让这个失败完全静默。
+.DEFAULT_GOAL := all
 # SELFTEST=1：把自检与基准编进镜像（用于验证）；默认 0 构建发布镜像。
 # 两者输出到不同目录，互不覆盖，因此 make check 与发布构建可以先后共存。
 SELFTEST  ?= 0
@@ -156,12 +160,18 @@ CONFIG_STAMP := $(BUILD)/.build-config
 
 CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN)
 
-$(shell \
-        mkdir -p $(BUILD) 2>/dev/null; \
-        prev=$$(cat $(CONFIG_STAMP) 2>/dev/null); \
-        if [ "$$prev" != '$(CONFIG_TEXT)' ]; then \
-                printf '%s\n' '$(CONFIG_TEXT)' > $(CONFIG_STAMP); \
-        fi)
+# 用具名规则而不是解析期 $(shell)：$(shell) 一旦在别的宿主上失败，
+# 戳文件就不会存在，而所有目标文件都把它列为前置依赖，make 会立刻以
+# 「没有规则可制作目标」退出 —— 那种「几秒内 exit 2」正是不可诊断的失败。
+# 规则永远可用，且只在内容真的变化时重写文件。
+$(CONFIG_STAMP): FORCE
+	@mkdir -p $(BUILD)
+	@prev=$$(cat '$@' 2>/dev/null); \
+	if [ "$$prev" != '$(CONFIG_TEXT)' ]; then \
+		printf '%s\n' '$(CONFIG_TEXT)' > '$@'; \
+	fi
+
+FORCE:
 
 C_OBJS   := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -170,7 +180,7 @@ S_OBJS   := $(patsubst %.S,$(BUILD)/%.o,$(S_SRCS))
 OBJS := $(ASM_OBJS) $(S_OBJS) $(C_OBJS)
 
 # ---------------------------------------------------------------------
-.PHONY: all run debug clean size dirs check
+.PHONY: all run debug clean size dirs check FORCE
 
 all: $(BUILD)/$(OUT)
 

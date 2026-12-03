@@ -6,7 +6,7 @@ name: QEMU self-test and measurement
 # 为什么不再拆成 per-arch 的矩阵：那会把 check-all 里已经包含的两架构
 # 基准再跑一遍，而且矩阵的每一步只断言自己那一半，看不到跨架构门禁
 # （体积预算、变体符号、文档成对、SPDX 等）。CI 与本地跑不同的事，
-# 绿灯就只是巧合 —— 这正是 v0.7.0 之后被查出的问题。
+# 绿灯就只是巧合。
 on:
   push:
     branches: [main]
@@ -44,9 +44,21 @@ jobs:
       # 发布镜像剥离、大脑变体（同目录 minimal→robot→minimal）、宿主测试、
       # UBSan、模糊、未定义符号、文档成对、基座纯净性、单核声明、SPDX。
       #
-      # 这就是 `make check-all` 的全部内容，CI 与本地没有第二套定义。
+      # 失败时把日志尾部写成 ::error:: 注解：注解是公开可读的，
+      # 这样没有 API token 的人也能从 Actions 页面看到真正的报错行，
+      # 而不是只有一句 "Process completed with exit code 2"。
       - name: 全量门禁 / Full gate
-        run: make check-all
+        run: |
+          set +e
+          make check-all 2>&1 | tee /tmp/gate.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::make check-all exited with code $rc"
+            tail -n 40 /tmp/gate.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$rc"
 
       # 门禁失败时，日志是唯一能把 CI 现场搬回本地的证据。
       - name: 保存门禁日志 / Save gate logs
@@ -55,6 +67,7 @@ jobs:
         with:
           name: gate-logs
           path: |
+            /tmp/gate.log
             build/bench-*.log
             build/size.log
             build/size-release.log
