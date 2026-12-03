@@ -17,6 +17,7 @@
 #include "../../base/fixed.c"
 #include "../../base/quat.c"
 #include "../../base/object.c"
+#include "../../drivers/include/mo_standard.h"
 #include "../../drivers/motion/mo_standard.c"
 
 #include <stdint.h>
@@ -55,7 +56,6 @@ typedef struct {
 } mo_dut_t;
 
 /* 把 DUT 包成设备回调，挂到物件上 */
-
 static bool dut_set_velocity(void *ctx, const motion_fixed_t linear[3],
                              const motion_fixed_t angular[3])
 {
@@ -253,12 +253,12 @@ static void run_conformance(const mo_dut_t *dut, u64 period_ns, u8 dof,
 /* ---- 车轮作为被测设备 ---- */
 
 typedef struct {
-        motion_fixed_t  last_counts_per_s;
-        motion_fixed_t  encoder_counts;
-        motion_fixed_t  step_counts;
-        bool            fail;
-        object_state_t  reported;
-        motion_fixed_t  measured_speed;
+        motion_fixed_t last_counts_per_s;
+        motion_fixed_t encoder_counts;
+        motion_fixed_t step_counts;
+        bool           fail;
+        object_state_t reported;
+        motion_fixed_t measured_speed;
 } wheel_dut_t;
 
 static bool wd_set(void *ctx, const motion_fixed_t linear[3],
@@ -374,18 +374,6 @@ int main(void)
         run_conformance(&wheel_dut, 1000000ULL, 1, Q(1));
         run_conformance(&joint_dut, 1000000ULL, 6, Q(1));
 
-        /*
-         * 这个套件覆盖不到什么，必须自己说出来 —— 一条「什么都测」的
-         * 声明本身就是不可信的：
-         *   D-3 不阻塞：宿主测试无法在无时钟的环境里度量阻塞，
-         *       它由代码评审与目标机上的周期超时检查保证。
-         *   Q-3 时间单调：由 object_run 的回退拒绝测试覆盖，
-         *       不在本套件里重复。
-         *   S-5 单位不泄漏：由编译期接口形状保证 —— 事件结构里
-         *       根本没有放轮径或减速比的字段。
-         */
-        printf("\n  note: D-3 (no blocking) is not machine-checked here;"
-               " it is a review and target-side timeout obligation\n");
         dut_name = 0;
         (void)dut_name;
 

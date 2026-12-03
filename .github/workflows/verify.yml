@@ -1,7 +1,12 @@
 name: QEMU self-test and measurement
 
-# 在 QEMU 中真正启动内核，并对串口输出做断言。
-# Boot the kernel under QEMU and assert on its serial output.
+# 在 QEMU 中真正启动内核，并跑**与本地完全相同**的门禁。
+# Boot the kernel under QEMU and run the *same* gate local development runs.
+#
+# 为什么不再拆成 per-arch 的矩阵：那会把 check-all 里已经包含的两架构
+# 基准再跑一遍，而且矩阵的每一步只断言自己那一半，看不到跨架构门禁
+# （体积预算、变体符号、文档成对、SPDX 等）。CI 与本地跑不同的事，
+# 绿灯就只是巧合 —— 这正是 v0.7.0 之后被查出的问题。
 on:
   push:
     branches: [main]
@@ -16,13 +21,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: ${{ matrix.arch }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, riscv64]
+  gates:
+    name: full-gate
+    runs-on: ubuntu-24.04
 
     steps:
       - name: 检出 / Checkout
@@ -32,51 +33,31 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make nasm qemu-system-x86 qemu-system-misc
+          sudo apt-get install -y clang lld llvm make nasm \
+            qemu-system-x86 qemu-system-misc python3
+          clang --version
+          ld.lld --version
           qemu-system-x86_64 --version
           qemu-system-riscv64 --version
 
-      - name: 构建证据镜像 / Build the evidence image
-        # SELFTEST=1 是关键：发布镜像不含任何自检与基准代码，
-        # 对着它断言自检输出永远不会成立。
-        run: make ARCH=${{ matrix.arch }} SELFTEST=1
+      # 一条命令跑完整门禁：两架构自检与基准、尾延迟预算、体积与静态内存、
+      # 发布镜像剥离、大脑变体（同目录 minimal→robot→minimal）、宿主测试、
+      # UBSan、模糊、未定义符号、文档成对、基座纯净性、单核声明、SPDX。
+      #
+      # 这就是 `make check-all` 的全部内容，CI 与本地没有第二套定义。
+      - name: 全量门禁 / Full gate
+        run: make check-all
 
-      - name: 运行门禁并断言 / Run the same gate as local, then assert
-        # tools/bench.sh 就是 `make check` 用的那个脚本：CI 与本地跑同一件事，
-        # 否则「CI 绿」只是巧合。
-        run: |
-          set -eux
-          SELFTEST=1 tools/bench.sh ${{ matrix.arch }}
-
-          log=build/bench-${{ matrix.arch }}.log
-          test -s "$log"
-          tr -d "\r" < "$log" > serial.txt
-          cat serial.txt
-
-          # 1. 语义自检零失败
-          grep -q "^  failures = 0$" serial.txt
-          # 2. 基准压力测试零失败
-          grep -q "bench failures = 0" serial.txt
-          # 3. 每一项测量都必须出现
-          for p in "base_apply accepted" "base_apply rejected" \
-                   "object_resolve, chain of 1" "object_resolve, chain of 8" \
-                   "full run over" "one 100 Hz tick period" \
-                   "max run share of a tick" "capacity =" "churn cycles ="; do
-            grep -q "$p" serial.txt
-          done
-          # 4. 尾延迟预算
-          grep -q "^  latency p99.9" serial.txt
-          # 5. 长期运行与中断风暴证据
-          grep -q "^  endurance ticks = " serial.txt
-          grep -q "^  storm ticks = " serial.txt
-          # 6. 保护状态必须自报
-          grep -q "protection: what the MMU actually enforces" serial.txt
-
-      - name: 保存串口日志 / Save serial log
+      # 门禁失败时，日志是唯一能把 CI 现场搬回本地的证据。
+      - name: 保存门禁日志 / Save gate logs
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: serial-${{ matrix.arch }}
-          path: serial.txt
+          name: gate-logs
+          path: |
+            build/bench-*.log
+            build/size.log
+            build/size-release.log
+            build/release-*.log
           if-no-files-found: warn
           retention-days: 7

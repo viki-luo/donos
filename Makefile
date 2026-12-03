@@ -142,6 +142,27 @@ S_SRCS   += $(SELFTEST_ONLY_PROBE)
 endif
 endif
 
+# ---------------------------------------------------------------------
+# 配置戳：ARCH / SELFTEST / BRAIN 任一变化都让已有对象失效。
+#
+# 这三个变量决定**哪些源文件参与编译**，却不改变输出目录。早先构件的
+# 时间戳都比新源文件新，于是 `BRAIN=robot` 编出的对象在切回 `minimal`
+# 之后仍被复用，链接出的镜像继续带着 leg_ik / quad_step ——
+# 门禁测到的配置与实际镜像不是同一件事。
+#
+# 内容不变时不重写这个文件：否则每次 make 都会刷新它，触发无谓的全量重编。
+# ---------------------------------------------------------------------
+CONFIG_STAMP := $(BUILD)/.build-config
+
+CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN)
+
+$(shell \
+        mkdir -p $(BUILD) 2>/dev/null; \
+        prev=$$(cat $(CONFIG_STAMP) 2>/dev/null); \
+        if [ "$$prev" != '$(CONFIG_TEXT)' ]; then \
+                printf '%s\n' '$(CONFIG_TEXT)' > $(CONFIG_STAMP); \
+        fi)
+
 C_OBJS   := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 S_OBJS   := $(patsubst %.S,$(BUILD)/%.o,$(S_SRCS))
@@ -156,19 +177,19 @@ all: $(BUILD)/$(OUT)
 dirs:
 	@mkdir -p $(BUILD)/base $(BUILD)/arch/$(ARCH)
 
-$(BUILD)/%.o: %.c | dirs
+$(BUILD)/%.o: %.c $(CONFIG_STAMP) | dirs
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.o: %.asm | dirs
+$(BUILD)/%.o: %.asm $(CONFIG_STAMP) | dirs
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
 
-$(BUILD)/%.o: %.S | dirs
+$(BUILD)/%.o: %.S $(CONFIG_STAMP) | dirs
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(OUT): $(OBJS)
+$(BUILD)/$(OUT): $(OBJS) $(CONFIG_STAMP)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 	@echo "=== 构建完成: $@ ==="
 
@@ -425,8 +446,7 @@ MO_CONF := build/host/conformance_mo.exe
 $(MO_CONF): tests/host/conformance_mo.c drivers/motion/mo_standard.c \
             drivers/include/mo_standard.h drivers/include/wheel_adapter.h
 	@mkdir -p build/host
-	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include tests/host/conformance_mo.c \
-		drivers/motion/mo_standard.c -o $@
+	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include tests/host/conformance_mo.c -o $@
 
 $(JOINT_TEST): tests/host/test_joint.c drivers/motion/joint_adapter.c \
                drivers/include/joint_adapter.h base/include/motion_device.h
@@ -599,33 +619,49 @@ check-size:
 #
 # 这条断言的是「未经选择的代码没有进产品」，与 check-slim 断言的
 # 「证据代码没有进产品」是同一类纪律的两个面。
-# 大脑变体门禁：默认镜像不得携带机器人应用层的符号。
 #
-# 这条断言的是「未经选择的代码没有进产品」，与 check-slim 断言的
-# 「证据代码没有进产品」是同一类纪律的两个面。
+# 关键：在**同一个输出目录**里依次做 minimal → robot → minimal。
+# 早先这条门禁把两个变体编到 build/$arch-min 与 build/$arch-robot，
+# 目录不同，于是永远看不到真正的缺陷：切换 BRAIN 时输出目录不变，
+# 目标文件不重编，切回 minimal 后链接出的镜像仍带着 robot 符号。
+# 配置戳（CONFIG_STAMP）修的就是这件事，这条门禁必须能把它测出来。
 #
 # 两个架构都要查：早先只查 x86_64 时，BRAIN 块一度被错放进
 # `ifeq ($(ARCH),x86_64)` 分支内，riscv64 上 BRAIN_SRCS 为空、
 # 链接失败 —— 只测一半架构就会漏掉这种错。
+#
+# 结束时留在 minimal，正是 check-slim 期望看到的状态。
+ROBOT_SYMS := leg_ik gait_step path_step_circle quad_step control_install
+
 check-brain-variants:
 	@set -e; \
+	has_sym() { $(NM) "$$1" 2>/dev/null | grep -q " $$2$$"; }; \
 	for arch in x86_64 riscv64; do \
-		$(MAKE) ARCH=$$arch SELFTEST=0 BRAIN=minimal \
-			BUILD=build/$$arch-min >/dev/null; \
-		$(MAKE) ARCH=$$arch SELFTEST=0 BRAIN=robot \
-			BUILD=build/$$arch-robot >/dev/null; \
-		for sym in leg_ik gait_step path_step_circle quad_step control_install; do \
-			if $(NM) build/$$arch-min/donos.bin 2>/dev/null | grep -q " $$sym$$"; then \
+		img=build/$$arch/donos.bin; \
+		$(MAKE) ARCH=$$arch SELFTEST=0 BRAIN=minimal >/dev/null; \
+		test -s $$img || { echo "$$arch 缺少 minimal 镜像"; exit 1; }; \
+		for sym in $$ROBOT_SYMS; do \
+			if has_sym $$img $$sym; then \
 				echo "$$arch BRAIN=minimal 的镜像里出现了机器人层符号 $$sym"; \
 				exit 1; \
 			fi; \
-			if ! $(NM) build/$$arch-robot/donos.bin 2>/dev/null | grep -q " $$sym$$"; then \
+		done; \
+		$(MAKE) ARCH=$$arch SELFTEST=0 BRAIN=robot >/dev/null; \
+		for sym in $$ROBOT_SYMS; do \
+			if ! has_sym $$img $$sym; then \
 				echo "$$arch BRAIN=robot 的镜像里缺少 $$sym（说明开关没生效）"; \
 				exit 1; \
 			fi; \
 		done; \
-	done; \
-	echo "  ok   两架构：BRAIN=minimal 不含机器人层符号，BRAIN=robot 含"
+		$(MAKE) ARCH=$$arch SELFTEST=0 BRAIN=minimal >/dev/null; \
+		for sym in $$ROBOT_SYMS; do \
+			if has_sym $$img $$sym; then \
+				echo "$$arch 切回 BRAIN=minimal 后仍带着 $$sym（配置变化没有触发重编）"; \
+				exit 1; \
+			fi; \
+		done; \
+		echo "  ok   $$arch 配置切换 minimal→robot→minimal 符号集正确"; \
+	done
 
 check-slim:
 	@set -e; \
