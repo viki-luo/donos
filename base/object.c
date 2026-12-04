@@ -861,7 +861,10 @@ static void object_step(object_t *o)
                         angular[i] = o->cmd_motion[3 + i];
                 }
 
-                if (o->dev->set_velocity != 0)
+                /* A failed resolution inhibits writes, not independent feedback.
+                 * On success the driver still takes the relative command. */
+                if (o->dev->set_velocity != 0 &&
+                    object_resolve(o->wire, r) == OBJECT_RESOLVE_OK)
                         (void)o->dev->set_velocity(o->dev_ctx, linear, angular);
 
                 if (o->dev->sample != 0) {

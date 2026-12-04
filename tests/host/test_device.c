@@ -169,6 +169,41 @@ int main(void)
         check("a failed sample keeps the last measured value",
               object_state(w, &st) && st.linear[0] == Q(0.2));
 
+        /* The direct parent survives, but its own reference disappears. */
+        wire_t parent = object_plug(1, 1000000);
+        wire_t ancestor = object_plug(1, 1000000);
+        motion_event_t parent_ev = ev;
+        parent_ev.wire = parent;
+        parent_ev.frame = ancestor;
+        ev.frame = parent;
+        check("both links accept relative commands",
+              base_apply(object_now_ns(), &parent_ev) == MOTION_OK &&
+              base_apply(object_now_ns(), &ev) == MOTION_OK);
+        u32 sets = dev.set_calls;
+        run_one_step();
+        check("a valid chain delivers relative, not world, velocity",
+              dev.set_calls == sets + 1 && dev.last_cmd_linear == Q(1));
+        object_unplug(ancestor);
+        wire_t replacement = object_plug(1, 1000000);
+        check("a replacement does not revive the old reference",
+              replacement != WIRE_NONE && replacement != ancestor && base_wire_valid(parent));
+        sets = dev.set_calls;
+        u32 samples = dev.sample_calls;
+        dev.fail_sample = false;
+        dev.reported_pos = Q(0.75);
+        run_one_step();
+        run_one_step();
+        check("a broken ancestor suppresses stale device commands", dev.set_calls == sets);
+        check("feedback remains live while dispatch is suppressed",
+              dev.sample_calls == samples + 2 && object_state(w, &st) &&
+              st.position[0] == Q(0.75));
+        ev.frame = FRAME_WORLD;
+        check("a fresh world command is accepted", base_apply(object_now_ns(), &ev) == MOTION_OK);
+        run_one_step();
+        check("dispatch resumes after explicit reframing", dev.set_calls == sets + 1);
+        object_unplug(parent);
+        object_unplug(replacement);
+
         /* 摘除设备后回到参考实现：实测重新跟随命令。 */
         object_detach_device(w);
         check("the device detaches", !object_has_device(w));
