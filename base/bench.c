@@ -646,7 +646,7 @@ static void bench_stress(void)
  * 幸存者必须一直被注视到最后一拍。
  */
 
-static u32 ev_lost, ev_drift, ev_resolve, ev_rate, ev_clock;
+static u32 ev_lost, ev_drift, ev_resolve, ev_rate, ev_clock, ev_dispatch, ev_feedback;
 
 static void endurance_sink(monitor_event_t ev, wire_t w)
 {
@@ -659,6 +659,8 @@ static void endurance_sink(monitor_event_t ev, wire_t w)
         case MON_E_RESOLVE:    ev_resolve++; break;
         case MON_E_RATE:       ev_rate++;    break;
         case MON_E_CLOCK:      ev_clock++;   break;
+        case MON_E_DISPATCH:   ev_dispatch++; break;
+        case MON_E_FEEDBACK:   ev_feedback++; break;
         }
 }
 
@@ -712,6 +714,7 @@ static void bench_endurance(void)
               object_describe(limit_obj, &cap));
 
         ev_lost = ev_drift = ev_resolve = ev_rate = ev_clock = 0;
+        ev_dispatch = ev_feedback = 0;
         monitor_init(endurance_sink);
         check("endurance: the monitor watches the victim", monitor_watch(victim));
         check("endurance: the monitor watches the survivor",
@@ -787,6 +790,8 @@ static void bench_endurance(void)
         check("endurance: no drift, resolve, rate or clock fault in 1000 polls",
               ev_drift == 0u && ev_resolve == 0u && ev_rate == 0u &&
               ev_clock == 0u);
+        check("endurance: no dispatch or feedback fault without a device",
+              ev_dispatch == 0u && ev_feedback == 0u);
         check("endurance: the monitor still watches the survivor to the end",
               ms.watched == 1u && ms.alive == 1u);
 

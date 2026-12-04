@@ -203,6 +203,14 @@ S_OBJS   := $(patsubst %.S,$(BUILD)/%.o,$(S_SRCS))
 
 OBJS := $(ASM_OBJS) $(S_OBJS) $(C_OBJS)
 
+# 头文件依赖由编译器自己写出（-MMD -MP），不再手工维护。
+# 没有它，改一个头文件（例如往枚举里加值）不会让包含它的 .o 失效：
+# 本地增量构建继续用旧对象而通过，CI 干净构建才暴露 -Wswitch。
+# 两处跑的其实不是同一棵树 —— 这正是本文件反复要避免的那类错误。
+DEPFILES := $(patsubst %.o,%.d,$(C_OBJS))
+CFLAGS   += -MMD -MP
+-include $(DEPFILES)
+
 # ---------------------------------------------------------------------
 .PHONY: all run debug clean size dirs check FORCE
 
