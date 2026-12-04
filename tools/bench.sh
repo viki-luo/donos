@@ -54,9 +54,11 @@ run_qemu() {
                 echo "QEMU 异常退出（code=$rc），不是正常的超时结束" >&2
                 exit 1
         fi
-        # 日志必须包含压力测试的完成标记，否则视为没有跑完。
+        # Normalize the guest's CRLF once; Makefile gates match whole lines.
+        tr -d '\r' < "$log" > "$log.lf"
+        mv -f "$log.lf" "$log"
         # The log must carry the stress-test completion marker.
-        tr -d '\r' < "$log" | grep -q 'bench failures =' || {
+        grep -q 'bench failures =' "$log" || {
                 echo "缺少完成标记 bench failures = 于 $log" >&2
                 exit 1
         }
@@ -71,8 +73,9 @@ run_x86_64() {
                 -m 256M \
                 -serial file:build/bench-x86_64.log \
                 -display none -no-reboot -no-shutdown
-        tr -d '\r' < build/bench-x86_64.log | grep -E \
-                'free object|ticks/call|latency (average|p50|p99 |p99.9|max)|histogram|bucket|tick period|run share|latency budget|capacity =|churn cycles|bench failures|failures =|endurance ticks|storm ticks'
+        grep -E \
+                'free object|ticks/call|latency (average|p50|p99 |p99.9|max)|histogram|bucket|tick period|run share|latency budget|capacity =|churn cycles|bench failures|failures =|endurance ticks|storm ticks' \
+                build/bench-x86_64.log
 }
 
 run_riscv64() {
@@ -85,8 +88,9 @@ run_riscv64() {
                 -device e1000 \
                 -serial file:build/bench-riscv64.log \
                 -display none -no-reboot
-        tr -d '\r' < build/bench-riscv64.log | grep -E \
-                'free object|ticks/call|latency (average|p50|p99 |p99.9|max)|histogram|bucket|tick period|run share|latency budget|capacity =|churn cycles|bench failures|failures =|endurance ticks|storm ticks'
+        grep -E \
+                'free object|ticks/call|latency (average|p50|p99 |p99.9|max)|histogram|bucket|tick period|run share|latency budget|capacity =|churn cycles|bench failures|failures =|endurance ticks|storm ticks' \
+                build/bench-riscv64.log
 }
 
 for a in $ARCHES; do
