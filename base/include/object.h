@@ -57,6 +57,42 @@ typedef struct {
         motion_fixed_t angular[3];       /* 角速度 */
 } object_state_t;
 
+/* Object-side observations; driver acceptance is not proof of physical motion.
+ * Times use the object_run clock. Historical values remain readable after a
+ * failed sample, but sample_valid is false until the current device samples. */
+typedef enum {
+        OBJECT_DISPATCH_PENDING = 0,
+        OBJECT_DISPATCH_ACCEPTED,
+        OBJECT_DISPATCH_FAILED,
+        OBJECT_DISPATCH_BLOCKED_FRAME,
+        OBJECT_DISPATCH_NO_CALLBACK
+} object_dispatch_result_t;
+
+typedef enum {
+        OBJECT_SAMPLE_UNTRIED = 0,
+        OBJECT_SAMPLE_OK,
+        OBJECT_SAMPLE_FAILED,
+        OBJECT_SAMPLE_NO_CALLBACK
+} object_sample_result_t;
+
+typedef struct {
+        u64 command_sequence;          /* accepted commands; never wraps */
+        u64 dispatch_sequence;         /* command associated with this result */
+        u64 dispatch_at_ns;
+        object_dispatch_result_t dispatch;
+        bool sample_valid;             /* at least one sample from current device */
+        object_sample_result_t sample;
+        u64 sample_attempt_at_ns;
+        u64 sample_success_at_ns;
+} object_device_status_t;
+
+/* False for absent wires or null output; does not mutate the object. */
+bool object_device_status(wire_t w, object_device_status_t *out);
+
+/* Caller chooses the maximum age; a failed latest attempt is never fresh. */
+bool object_feedback_fresh(wire_t w, u64 now_ns, u64 max_age_ns);
+
+
 /*
  * 能力：物件自述的「我能做什么」，基本不变。
  *

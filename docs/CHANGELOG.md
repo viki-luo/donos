@@ -94,6 +94,8 @@
 
 ### Fixed / 修复
 
+- **设备执行失败与旧反馈不可区分**：物件新增 `object_device_status()`，报告命令序号、下发结果与成功采样时间；`object_feedback_fresh()` 按调用者指定年龄检查反馈。驱动成功仅表示接受，不表示物理运动完成。新命令清除旧回执，挂接/摘除清除采样有效性；失败采样保留历史值和成功时间。基座不新增状态
+  / **device failures and stale feedback were indistinguishable**: object-side status exposes command sequence, dispatch result and successful sample time; freshness uses a caller-selected maximum age. Driver acceptance is not physical completion. New commands reset receipts, device changes invalidate feedback, and failed samples preserve historical values and success time. The base gains no state
 - **Linux 全量门禁的 x86_64 自检页故障与串口解析失败**：链接脚本显式收集 medium 模型的大数据输入段，确保它们进入既有页表映射；修改链接脚本会触发重链。基准脚本将串口日志的 CRLF 规范化为 LF，使 Linux 与 Windows 使用相同的整行断言
   / **Linux full-gate x86_64 page fault and serial parsing failure**: the linker script collects medium-model large data sections into the existing page mappings, and editing the script triggers a relink. The benchmark script normalizes serial logs from CRLF to LF so Linux and Windows use the same whole-line assertions
 - **带参照系的控制器安装失败会卸掉旧控制器**：`control_install_framed()` 现在先在局部候选中初始化并校验，全部成功后才提交控制器和安装计数；失败保留原配置、节拍与统计。`control_set_frame()` 接受 `FRAME_WORLD`，并在参照接线无效时保留原参照系；普通安装复用同一路径。宿主回归覆盖运行中失败替换、旧句柄失效、世界系和成功替换后的首次排期，`tools/falsify-p1-handover.sh` 分别注入三种故障，断言测试确实变红。卸载说明也已修正：撤去命令来源不改变物件已接受的命令

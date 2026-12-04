@@ -55,6 +55,7 @@ typedef struct {
          * 真实设备。非空时，位置与实测速度都来自 sample()，
          * 执行层不再自己积分 —— 设备才是唯一知道「实际动了多少」的一方。
          */
+        object_device_status_t device_status;
         const motion_device_ops_t *dev;
         void                      *dev_ctx;
 } object_t;
@@ -105,6 +106,7 @@ void object_init(void)
                 zero(&objects[i].state, sizeof(objects[i].state));
                 zero(&objects[i].cap, sizeof(objects[i].cap));
                 objects[i].described = false;
+                zero(&objects[i].device_status, sizeof(objects[i].device_status));
                 objects[i].dev = 0;
                 objects[i].dev_ctx = 0;
         }
@@ -171,6 +173,7 @@ wire_t object_plug(u32 unit, u64 period_ns)
                 zero(&objects[i].state, sizeof(objects[i].state));
                 zero(&objects[i].cap, sizeof(objects[i].cap));
                 objects[i].described = false;
+                zero(&objects[i].device_status, sizeof(objects[i].device_status));
                 objects[i].dev = 0;
                 objects[i].dev_ctx = 0;
 
@@ -269,6 +272,12 @@ motion_status_t object_submit(wire_t w, u64 now_ns,
         if (o->described && !within_declared_rate(o, ev))
                 return MOTION_E_LIMIT;
 
+        if (o->device_status.command_sequence == UINT64_MAX)
+                return MOTION_E_INVAL;
+        o->device_status.command_sequence++;
+        o->device_status.dispatch_sequence = o->device_status.command_sequence;
+        o->device_status.dispatch = OBJECT_DISPATCH_PENDING;
+        o->device_status.dispatch_at_ns = 0;
         o->dof = ev->dof;
         o->frame = ev->frame;
         o->duration_ns = ev->duration_ns;
@@ -804,6 +813,39 @@ static bool integrate_orientation(object_t *o)
  * 知道「实际动了多少」的一方。这也是「命令 / 解算 / 实测」三分离的
  * 最后一段 —— 之前实测只是命令的影子，偏差检测因此永远为零。
  */
+static void reset_device_status(object_t *o)
+{
+        u64 sequence = o->device_status.command_sequence;
+        zero(&o->device_status, sizeof(o->device_status));
+        o->device_status.command_sequence = sequence;
+        o->device_status.dispatch_sequence = sequence;
+}
+
+bool object_device_status(wire_t w, object_device_status_t *out)
+{
+        object_t *o = find_by_wire(w);
+        if (o == 0 || out == 0)
+                return false;
+        out->command_sequence = o->device_status.command_sequence;
+        out->dispatch_sequence = o->device_status.dispatch_sequence;
+        out->dispatch_at_ns = o->device_status.dispatch_at_ns;
+        out->dispatch = o->device_status.dispatch;
+        out->sample_valid = o->device_status.sample_valid;
+        out->sample = o->device_status.sample;
+        out->sample_attempt_at_ns = o->device_status.sample_attempt_at_ns;
+        out->sample_success_at_ns = o->device_status.sample_success_at_ns;
+        return true;
+}
+
+bool object_feedback_fresh(wire_t w, u64 now_ns, u64 max_age_ns)
+{
+        object_t *o = find_by_wire(w);
+        return o != 0 && o->dev != 0 && o->device_status.sample_valid &&
+               o->device_status.sample == OBJECT_SAMPLE_OK &&
+               now_ns >= o->device_status.sample_success_at_ns &&
+               now_ns - o->device_status.sample_success_at_ns <= max_age_ns;
+}
+
 bool object_attach_device(wire_t w, const void *ops, void *ctx)
 {
         object_t *o = find_by_wire(w);
@@ -814,6 +856,7 @@ bool object_attach_device(wire_t w, const void *ops, void *ctx)
          * 只有 ops == 0 表示摘除。ctx 允许为 0：无状态设备是合法实现，
          * 把「没有上下文」当成「摘除设备」会让这类设备根本挂不上。
          */
+        reset_device_status(o);
         if (ops == 0) {
                 o->dev = 0;
                 o->dev_ctx = 0;
@@ -830,6 +873,7 @@ void object_detach_device(wire_t w)
         object_t *o = find_by_wire(w);
         if (o == 0)
                 return;
+        reset_device_status(o);
         o->dev = 0;
         o->dev_ctx = 0;
 }
@@ -840,7 +884,7 @@ bool object_has_device(wire_t w)
         return o != 0 && o->dev != 0;
 }
 
-static void object_step(object_t *o)
+static void object_step(object_t *o, u64 now_ns)
 {
         motion_fixed_t r[MOTION_DOF_MAX];
 
@@ -863,10 +907,20 @@ static void object_step(object_t *o)
 
                 /* A failed resolution inhibits writes, not independent feedback.
                  * On success the driver still takes the relative command. */
-                if (o->dev->set_velocity != 0 &&
-                    object_resolve(o->wire, r) == OBJECT_RESOLVE_OK)
-                        (void)o->dev->set_velocity(o->dev_ctx, linear, angular);
+                o->device_status.dispatch_sequence = o->device_status.command_sequence;
+                o->device_status.dispatch_at_ns = now_ns;
+                if (object_resolve(o->wire, r) != OBJECT_RESOLVE_OK)
+                        o->device_status.dispatch = OBJECT_DISPATCH_BLOCKED_FRAME;
+                else if (o->dev->set_velocity == 0)
+                        o->device_status.dispatch = OBJECT_DISPATCH_NO_CALLBACK;
+                else
+                        o->device_status.dispatch =
+                                o->dev->set_velocity(o->dev_ctx, linear, angular) ?
+                                OBJECT_DISPATCH_ACCEPTED : OBJECT_DISPATCH_FAILED;
 
+                o->device_status.sample_attempt_at_ns = now_ns;
+                o->device_status.sample = o->dev->sample == 0 ?
+                        OBJECT_SAMPLE_NO_CALLBACK : OBJECT_SAMPLE_FAILED;
                 if (o->dev->sample != 0) {
                         object_state_t sampled;
 
@@ -876,6 +930,9 @@ static void object_step(object_t *o)
                          * 链接期就会缺符号。
                          */
                         if (o->dev->sample(o->dev_ctx, &sampled)) {
+                                o->device_status.sample_valid = true;
+                                o->device_status.sample = OBJECT_SAMPLE_OK;
+                                o->device_status.sample_success_at_ns = now_ns;
                                 for (u8 i = 0; i < 3; i++) {
                                         o->state.position[i] = sampled.position[i];
                                         o->state.linear[i]   = sampled.linear[i];
@@ -1023,7 +1080,7 @@ object_run_status_t object_run(u64 now_ns, u32 *stepped)
                 if (now_ns < o->next_due_ns)
                         continue;
 
-                object_step(o);
+                object_step(o, now_ns);
                 o->next_due_ns = next_due[i];
                 (*stepped)++;
         }

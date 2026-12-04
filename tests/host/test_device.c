@@ -40,6 +40,7 @@ static void check(const char *what, int ok)
 typedef struct {
         motion_fixed_t actual_linear;   /* 实际能跑到的线速度 */
         motion_fixed_t reported_pos;    /* 编码器报的位置 */
+        bool           fail_set;
         bool           fail_sample;     /* 让 sample 失败 */
         u32            set_calls;
         u32            sample_calls;
@@ -54,7 +55,7 @@ static bool fake_set_velocity(void *ctx, const motion_fixed_t linear[3],
         (void)angular;
         d->set_calls++;
         d->last_cmd_linear = linear[0];
-        return true;
+        return !d->fail_set;
 }
 
 static bool fake_sample(void *ctx, object_state_t *out)
@@ -132,12 +133,33 @@ int main(void)
         check("the device attaches", object_attach_device(w, &fake_ops, &dev));
         check("the object reports it has a device", object_has_device(w));
 
+        object_device_status_t status;
+        check("current device starts without a sample",
+              object_device_status(w, &status) && !status.sample_valid &&
+              status.dispatch == OBJECT_DISPATCH_PENDING);
         run_one_step();         /* 首次只排期 */
         run_one_step();         /* 这一步真正执行 */
 
         check("the command reached the device at 1 m/s",
               dev.set_calls >= 1 && dev.last_cmd_linear == Q(1));
         check("the device was sampled", dev.sample_calls >= 1);
+        check("receipt and sample have the current execution time",
+              object_device_status(w, &status) &&
+              status.dispatch == OBJECT_DISPATCH_ACCEPTED && status.command_sequence == 1 &&
+              status.dispatch_sequence == 1 && status.sample_valid &&
+              status.sample_success_at_ns == object_now_ns() &&
+              object_feedback_fresh(w, object_now_ns(), 0));
+        check("a new command is accepted", base_apply(object_now_ns(), &ev) == MOTION_OK);
+        check("a new command cannot inherit the previous receipt",
+              object_device_status(w, &status) && status.command_sequence == 2 &&
+              status.dispatch == OBJECT_DISPATCH_PENDING);
+        dev.fail_set = true;
+        run_one_step();
+        check("driver failure is visible while feedback still succeeds",
+              object_device_status(w, &status) && status.dispatch == OBJECT_DISPATCH_FAILED &&
+              status.dispatch_sequence == 2 && status.sample == OBJECT_SAMPLE_OK);
+        dev.fail_set = false;
+
 
         object_state_t st;
         check("state is readable", object_state(w, &st));
@@ -164,8 +186,14 @@ int main(void)
               drift_seen >= 1);
 
         /* sample 失败时保持上一次实测，不能把它当零。 */
+        u64 last_sample = status.sample_success_at_ns;
         dev.fail_sample = true;
         run_one_step();
+        check("failed feedback retains its timestamp but is not fresh",
+              object_device_status(w, &status) && status.sample == OBJECT_SAMPLE_FAILED &&
+              status.sample_success_at_ns == last_sample &&
+              status.sample_attempt_at_ns == object_now_ns() &&
+              !object_feedback_fresh(w, object_now_ns(), UINT64_MAX));
         check("a failed sample keeps the last measured value",
               object_state(w, &st) && st.linear[0] == Q(0.2));
 
@@ -194,6 +222,9 @@ int main(void)
         run_one_step();
         run_one_step();
         check("a broken ancestor suppresses stale device commands", dev.set_calls == sets);
+        check("blocked dispatch is distinct from driver failure",
+              object_device_status(w, &status) &&
+              status.dispatch == OBJECT_DISPATCH_BLOCKED_FRAME);
         check("feedback remains live while dispatch is suppressed",
               dev.sample_calls == samples + 2 && object_state(w, &st) &&
               st.position[0] == Q(0.75));
@@ -211,7 +242,15 @@ int main(void)
         check("without a device the reference implementation integrates again",
               object_state(w, &st) && st.linear[0] == Q(1));
 
+        check("replacing a device clears feedback and receipts",
+              object_attach_device(w, &fake_ops, &dev) &&
+              object_device_status(w, &status) && !status.sample_valid &&
+              status.sample == OBJECT_SAMPLE_UNTRIED &&
+              status.dispatch == OBJECT_DISPATCH_PENDING &&
+              !object_feedback_fresh(w, object_now_ns(), UINT64_MAX));
+        check("null status output is refused", !object_device_status(w, 0));
         object_unplug(w);
+        check("old wire status is inaccessible", !object_device_status(w, &status));
 
         /*
          * 槽位复用不得继承上一任物件的设备：新物件必须是「没有设备」的
