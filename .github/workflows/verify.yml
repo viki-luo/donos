@@ -84,6 +84,14 @@ jobs:
               > build/qemu-x86-monitor.log 2>&1 || true
           awk '/RIP=|CR0=|CR2=|Triple fault/ {print "::notice::" $0}' \
             build/qemu-x86-monitor.log build/qemu-x86-reset.log
+          report=$(grep -a -A 5 '!! CPU exception' build/bench-x86_64.log | tr -d '\r' || true)
+          fault_pc=$(printf '%s\n' "$report" | awk '/rip[[:space:]]*=/ {print $3; exit}')
+          if [ -n "$fault_pc" ]; then
+            report="$report"$'\n'$(llvm-addr2line -f -e build/x86_64/selftest/donos.bin "$fault_pc")
+          fi
+          report="$report"$'\n'$(readelf -WSl build/x86_64/selftest/donos.bin | awk '/ (A|WA|AX|WAX|AMS|AM) +[0-9]+ +[0-9]+ +[0-9]+$|^ +LOAD /')
+          report=${report//%/%25}
+          printf '::notice title=Guest fault and ELF layout::%s\n' "${report//$'\n'/%0A}"
           if ! grep -q 'RIP=' build/qemu-x86-monitor.log; then
             echo '::warning::QEMU monitor did not return guest registers'
           fi
