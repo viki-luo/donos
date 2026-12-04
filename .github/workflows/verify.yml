@@ -57,6 +57,13 @@ jobs:
             tail -n 40 /tmp/gate.log | while IFS= read -r line; do
               echo "::error::$line"
             done
+            for log in build/bench-*.log build/release-*.log; do
+              [ -f "$log" ] || continue
+              echo "::error::--- $log ---"
+              tail -n 40 "$log" | tr -d '\r' | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+            done
           fi
           exit "$rc"
 
