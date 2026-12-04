@@ -322,8 +322,10 @@ int main(void)
                       src.loop.refusals == 0);
                 check("a framed replacement's first cycle only schedules",
                       !control_step(&src, tick()) && src.loop.commands_sent == 0);
+                u32 sampled_steps = 0;
+                object_run(tick(), &sampled_steps);
                 check("a framed replacement sends on the following cycle",
-                      control_step(&src, tick()) && src.loop.commands_sent == 1 &&
+                      control_step(&src, clk_ns) && src.loop.commands_sent == 1 &&
                       src.loop.refusals == 0);
 
                 control_source_t implicit_world = src;

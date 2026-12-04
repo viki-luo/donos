@@ -225,6 +225,27 @@ int main(void)
         check("the elbow's world rate is the sum along the chain",
               near_ratio(world[5], Q(1.5), 60));
 
+        motor.encoder_fail = false;
+        motor.step_counts = 0;
+        motor.encoder_counts = 0;
+        ja.primed = false;
+        check("first joint read is only a velocity baseline",
+              !joint_sample_at(&ja, 10000000, &st));
+        motor.encoder_counts = Q(10);
+        check("joint velocity uses ten milliseconds",
+              joint_sample_at(&ja, 20000000, &st) &&
+              near_ratio(st.angular[2], Q(1), 1));
+        motor.encoder_fail = true;
+        check("failed joint read preserves its baseline",
+              !joint_sample_at(&ja, 30000000, &st) && ja.last_counts == Q(10));
+        motor.encoder_fail = false;
+        motor.encoder_counts = Q(30);
+        check("joint recovery uses the full twenty milliseconds",
+              joint_sample_at(&ja, 40000000, &st) &&
+              near_ratio(st.angular[2], Q(1), 1));
+        check("joint rejects repeated and backward time",
+              !joint_sample_at(&ja, 40000000, &st) &&
+              !joint_sample_at(&ja, 39000000, &st) && ja.last_sample_ns == 40000000);
         joint_detach(elbow, &eb);
         object_unplug(elbow);
         joint_detach(shoulder, &ja);

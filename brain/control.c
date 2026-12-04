@@ -76,6 +76,9 @@ bool wheel_control_step(control_loop_t *c, u64 now_ns)
                 return false;
 
         /* 读实测：读不到就不发命令，而不是假设它停着 */
+        if (object_has_device(c->wire) &&
+            !object_feedback_fresh(c->wire, now_ns, c->period_ns * 2u))
+                return false;
         if (!object_state(c->wire, &st))
                 return false;
 
@@ -193,6 +196,9 @@ bool joint_control_step(control_loop_t *c, u64 now_ns)
         if (c == 0 || !due(c, now_ns))
                 return false;
 
+        if (object_has_device(c->wire) &&
+            !object_feedback_fresh(c->wire, now_ns, c->period_ns * 2u))
+                return false;
         if (!object_state(c->wire, &st))
                 return false;
         if (!joint_angle_from_orientation(st.orientation, &angle))

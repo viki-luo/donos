@@ -28,6 +28,8 @@ typedef enum {
         MON_E_RESOLVE = -3,        /* 世界解算失败（断链/成环/溢出） */
         MON_E_RATE = -4,           /* 实测速度超出物件自报的上限 */
         MON_E_CLOCK = -5,          /* 执行层拒绝了本次时刻 */
+        MON_E_DISPATCH = -6,       /* driver failure or missing write callback */
+        MON_E_FEEDBACK = -7,       /* no fresh sample from the current device */
 } monitor_event_t;
 
 /* 一次轮询的统计，供演示与自检读 */

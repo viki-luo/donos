@@ -919,9 +919,9 @@ static void object_step(object_t *o, u64 now_ns)
                                 OBJECT_DISPATCH_ACCEPTED : OBJECT_DISPATCH_FAILED;
 
                 o->device_status.sample_attempt_at_ns = now_ns;
-                o->device_status.sample = o->dev->sample == 0 ?
+                o->device_status.sample = o->dev->sample == 0 && o->dev->sample_at == 0 ?
                         OBJECT_SAMPLE_NO_CALLBACK : OBJECT_SAMPLE_FAILED;
-                if (o->dev->sample != 0) {
+                if (o->dev->sample != 0 || o->dev->sample_at != 0) {
                         object_state_t sampled;
 
                         /*
@@ -929,7 +929,10 @@ static void object_step(object_t *o, u64 now_ns)
                          * 生成 memcpy，而 freestanding 构建没有 libc，
                          * 链接期就会缺符号。
                          */
-                        if (o->dev->sample(o->dev_ctx, &sampled)) {
+                        bool sampled_ok = o->dev->sample_at != 0 ?
+                                o->dev->sample_at(o->dev_ctx, now_ns, &sampled) :
+                                o->dev->sample(o->dev_ctx, &sampled);
+                        if (sampled_ok) {
                                 o->device_status.sample_valid = true;
                                 o->device_status.sample = OBJECT_SAMPLE_OK;
                                 o->device_status.sample_success_at_ns = now_ns;

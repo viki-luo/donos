@@ -37,6 +37,7 @@ typedef struct {
         void *ctx;
 
         motion_fixed_t last_counts;
+        u64            last_sample_ns;
         bool           primed;
         u64            period_ns;
 } joint_adapter_t;

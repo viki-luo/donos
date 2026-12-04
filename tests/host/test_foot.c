@@ -94,7 +94,9 @@ static bool jp_sample(void *ctx, object_state_t *out)
         return true;
 }
 
-static const motion_device_ops_t joint_ops = { jp_set, jp_sample };
+static const motion_device_ops_t joint_ops = {
+        .set_velocity = jp_set, .sample = jp_sample
+};
 
 int main(void)
 {

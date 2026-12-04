@@ -186,7 +186,9 @@ static bool plant_sample(void *ctx, object_state_t *out)
         return true;
 }
 
-static const motion_device_ops_t plant_ops = { plant_set, plant_sample };
+static const motion_device_ops_t plant_ops = {
+        .set_velocity = plant_set, .sample = plant_sample
+};
 
 static u64 clk_ns = 1000000;
 

@@ -54,6 +54,8 @@ typedef struct {
 
         /* adapter 自己的状态 */
         motion_fixed_t last_counts;
+        motion_fixed_t origin_counts;
+        u64            last_sample_ns;
         bool           primed;
         u64            period_ns;      /* 物件申报的控制周期，挂接时读入 */
 } wheel_adapter_t;

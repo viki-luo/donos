@@ -39,6 +39,26 @@ typedef struct {
          * 而不是把它当成零（零速度会被误读成「已经停住」）。
          */
         bool (*sample)(void *ctx, object_state_t *out);
+
+        /* Preferred for encoders: now_ns is the current object_run instant.
+         * If present, sample_at replaces sample. A baseline-only first reading
+         * returns false: no measured velocity exists yet. Zero-initialize ops
+         * or use designated initializers when migrating existing devices. */
+        bool (*sample_at)(void *ctx, u64 now_ns, object_state_t *out);
 } motion_device_ops_t;
+
+/* Convert an elapsed interval to Q32.32 seconds without 128-bit division. */
+static inline bool motion_sample_interval(u64 elapsed_ns, motion_fixed_t *out)
+{
+        u64 seconds = elapsed_ns / 1000000000ULL;
+        u64 fraction = ((elapsed_ns % 1000000000ULL) << 32) / 1000000000ULL;
+        if (elapsed_ns == 0 || seconds > ((u64)INT64_MAX >> 32))
+                return false;
+        u64 value = (seconds << 32) + fraction;
+        if (value == 0 || value > (u64)INT64_MAX)
+                return false;
+        *out = (motion_fixed_t)value;
+        return true;
+}
 
 #endif /* DONOS_MOTION_DEVICE_H */

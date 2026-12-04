@@ -61,7 +61,7 @@ static bool joint_set_velocity(void *ctx, const motion_fixed_t linear[3],
         return ja->motor_set_counts(ja->ctx, counts_per_s);
 }
 
-static bool joint_sample(void *ctx, object_state_t *out)
+static bool joint_sample_at(void *ctx, u64 now_ns, object_state_t *out)
 {
         joint_adapter_t *ja = (joint_adapter_t *)ctx;
         motion_fixed_t counts, delta, angle, counts_per_s;
@@ -88,17 +88,13 @@ static bool joint_sample(void *ctx, object_state_t *out)
          * q = (cos(θ/2), 0, 0, sin(θ/2)) —— 绕 z 轴转 θ。
          * 取半角需要一次除法，三角函数用定点实现。
          */
-        if (joint_counts_to_angle(&ja->params, counts, &angle)) {
-                motion_fixed_t half, sh, ch;
-
-                if (fixed_div_checked(angle, (motion_fixed_t)2 << 32, &half) == FIXED_OK &&
-                    fixed_sin_cos(half, &sh, &ch) == FIXED_OK) {
-                        out->orientation[0] = ch;
-                        out->orientation[1] = 0;
-                        out->orientation[2] = 0;
-                        out->orientation[3] = sh;
-                }
-        }
+        motion_fixed_t half, sh, ch;
+        if (!joint_counts_to_angle(&ja->params, counts, &angle) ||
+            fixed_div_checked(angle, (motion_fixed_t)2 << 32, &half) != FIXED_OK ||
+            fixed_sin_cos(half, &sh, &ch) != FIXED_OK)
+                return false;
+        out->orientation[0] = ch;
+        out->orientation[3] = sh;
 
         /*
          * 第一次采样只建立基准：没有「上一次计数」就没有速度可言。
@@ -106,34 +102,28 @@ static bool joint_sample(void *ctx, object_state_t *out)
          */
         if (!ja->primed) {
                 ja->last_counts = counts;
+                ja->last_sample_ns = now_ns;
                 ja->primed = true;
-                return true;
-        }
-
-        if (fixed_sub_checked(counts, ja->last_counts, &delta) != FIXED_OK)
                 return false;
-        ja->last_counts = counts;
-
-        /* 角速度 = 计数差 ÷ 周期 ÷ counts_per_rad */
-        if (ja->period_ns != 0) {
-                motion_fixed_t period_q;
-
-                period_q = (motion_fixed_t)((u128)ja->period_ns << 32) /
-                           (motion_fixed_t)1000000000;
-
-                if (period_q != 0 &&
-                    fixed_div_checked(delta, period_q, &counts_per_s) == FIXED_OK &&
-                    fixed_div_checked(counts_per_s, ja->params.counts_per_rad,
-                                      &omega) == FIXED_OK)
-                        out->angular[2] = ja->params.invert ? -omega : omega;
         }
 
+        motion_fixed_t period_q;
+        if (now_ns <= ja->last_sample_ns ||
+            !motion_sample_interval(now_ns - ja->last_sample_ns, &period_q) ||
+            fixed_sub_checked(counts, ja->last_counts, &delta) != FIXED_OK ||
+            fixed_div_checked(delta, period_q, &counts_per_s) != FIXED_OK ||
+            fixed_div_checked(counts_per_s, ja->params.counts_per_rad, &omega) != FIXED_OK ||
+            (ja->params.invert && omega == INT64_MIN))
+                return false;
+        out->angular[2] = ja->params.invert ? -omega : omega;
+        ja->last_counts = counts;
+        ja->last_sample_ns = now_ns;
         return true;
 }
 
 static const motion_device_ops_t joint_ops = {
         .set_velocity = joint_set_velocity,
-        .sample = joint_sample,
+        .sample_at = joint_sample_at,
 };
 
 bool joint_attach(wire_t w, joint_adapter_t *ja)
@@ -151,6 +141,7 @@ bool joint_attach(wire_t w, joint_adapter_t *ja)
 
         ja->primed = false;
         ja->last_counts = 0;
+        ja->last_sample_ns = 0;
 
         return object_attach_device(w, &joint_ops, ja);
 }

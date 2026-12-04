@@ -229,7 +229,7 @@ int main(void)
                 control_loop_t c;
                 plant_t p3 = {
                         .commanded = Q(5), .actual = 0,
-                        .response = Q(0.5), .clamp_max = 0, .sets = 0,
+                        .response = 0, .clamp_max = 0, .sets = 0,
                 };
 
                 object_attach_device(w, &plant_ops, &p3);
@@ -258,6 +258,8 @@ int main(void)
                 /* 目标 0、实测 0、限幅极小，输出必然为 0 */
                 wheel_control_init(&c, w, 1000000, Q(0), Q(1), Q(0.001));
 
+                u32 sampled_steps = 0;
+                object_run(tick(), &sampled_steps);
                 u32 before = p3.sets;
 
                 wheel_control_step(&c, tick());         /* 只记时刻 */
@@ -329,6 +331,23 @@ int main(void)
                       near_ratio(angle, Q(-1.2), 5));
         }
 
+        {
+                control_loop_t speed, joint;
+                u32 stepped = 0;
+                check("freshness probe controllers initialize",
+                      wheel_control_init(&speed, w, 1000000, Q(1), Q(1), Q(2)) &&
+                      joint_control_init(&joint, w, 1000000, Q(1), Q(1), Q(2)));
+                wheel_control_step(&speed, tick());
+                joint_control_step(&joint, tick());
+                tick(); tick(); tick();
+                u32 events = object_event_count(w);
+                check("both loops refuse stale feedback",
+                      !wheel_control_step(&speed, clk_ns) &&
+                      !joint_control_step(&joint, clk_ns) && object_event_count(w) == events);
+                object_run(tick(), &stepped);
+                check("the speed loop resumes on fresh feedback",
+                      wheel_control_step(&speed, clk_ns) && object_event_count(w) == events + 1);
+        }
         object_detach_device(w);
         object_unplug(w);
 

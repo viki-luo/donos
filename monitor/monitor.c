@@ -132,6 +132,23 @@ monitor_stats_t monitor_poll(object_run_status_t run_status)
                 }
                 st.alive++;
 
+                bool feedback_fresh = true;
+                if (object_has_device(e->wire)) {
+                        object_device_status_t device;
+                        u32 unit = 0;
+                        u64 period = 0;
+                        if (object_device_status(e->wire, &device) &&
+                            (device.dispatch == OBJECT_DISPATCH_FAILED ||
+                             device.dispatch == OBJECT_DISPATCH_NO_CALLBACK))
+                                report(MON_E_DISPATCH, e->wire, &events);
+                        object_declared(e->wire, &unit, &period);
+                        feedback_fresh = object_feedback_fresh(e->wire, object_now_ns(),
+                                                              period * 2u);
+                        if (!feedback_fresh)
+                                report(MON_E_FEEDBACK, e->wire, &events);
+                }
+
+
                 /*
                  * 2. 世界解算还成不成立。断链、成环、链过深、溢出
                  *    都只影响解算，不影响物件自己继续动 ——
@@ -151,7 +168,7 @@ monitor_stats_t monitor_poll(object_run_status_t run_status)
                  *    这两个值相等；一旦不等，说明物件的执行落后于命令
                  *    （堵转、丢步、驱动没跟上）。这个判断只产生事件。
                  */
-                if (e->drift_limit > 0) {
+                if (feedback_fresh && e->drift_limit > 0) {
                         object_state_t s;
 
                         if (object_state(e->wire, &s)) {
@@ -172,7 +189,7 @@ monitor_stats_t monitor_poll(object_run_status_t run_status)
                  */
                 object_capability_t cap;
 
-                if (object_capability(e->wire, &cap) && cap.dof > 0) {
+                if (feedback_fresh && object_capability(e->wire, &cap) && cap.dof > 0) {
                         object_state_t s;
 
                         if (object_state(e->wire, &s)) {

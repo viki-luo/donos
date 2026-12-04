@@ -195,6 +195,37 @@ int main(void)
                       st.linear[0] == before);
         }
 
+        /* Direct encoder fixtures exercise the real adapter, not a substitute. */
+        motor.encoder_fail = false;
+        motor.step_counts = 0;
+        motor.encoder_counts = Q(100);
+        wa.primed = false;
+        check("first encoder sample is only a baseline",
+              !wheel_sample_at(&wa, 10000000, &st));
+        motor.encoder_counts = Q(110);
+        check("ten counts at ten milliseconds produce a measurement",
+              wheel_sample_at(&wa, 20000000, &st));
+        motion_fixed_t distance10 = st.position[0];
+        motion_fixed_t speed10 = st.linear[0];
+        motor.encoder_counts = Q(120);
+        check("position accumulates across equal increments",
+              wheel_sample_at(&wa, 30000000, &st) &&
+              near_ratio(st.position[0], distance10 * 2, 1));
+        motor.encoder_counts = Q(115);
+        check("reverse travel subtracts from cumulative position",
+              wheel_sample_at(&wa, 40000000, &st) &&
+              near_ratio(st.position[0], distance10 * 3 / 2, 1));
+        motor.encoder_fail = true;
+        check("failed reads do not consume the encoder baseline",
+              !wheel_sample_at(&wa, 50000000, &st) && wa.last_sample_ns == 40000000);
+        motor.encoder_fail = false;
+        motor.encoder_counts = Q(125);
+        check("missed sample uses the full elapsed interval",
+              wheel_sample_at(&wa, 60000000, &st) &&
+              near_ratio(st.linear[0], speed10 / 2, 1));
+        check("repeated and backward timestamps are rejected",
+              !wheel_sample_at(&wa, 60000000, &st) &&
+              !wheel_sample_at(&wa, 59000000, &st) && wa.last_counts == Q(125));
         wheel_detach(w, &wa);
         object_unplug(w);
 

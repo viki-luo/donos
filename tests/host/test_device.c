@@ -84,11 +84,15 @@ static const motion_device_ops_t fake_ops = {
         .sample = fake_sample,
 };
 
-static unsigned drift_seen;
+static unsigned drift_seen, dispatch_seen, feedback_seen;
 
 static void drift_sink(monitor_event_t e, wire_t wire)
 {
         (void)wire;
+        if (e == MON_E_DISPATCH)
+                dispatch_seen++;
+        if (e == MON_E_FEEDBACK)
+                feedback_seen++;
         if (e == MON_E_DRIFT)
                 drift_seen++;
 }
@@ -184,6 +188,14 @@ int main(void)
 
         check("the monitor reports the measured-versus-commanded drift",
               drift_seen >= 1);
+        dispatch_seen = feedback_seen = 0;
+        dev.fail_set = true;
+        run_one_step();
+        monitor_poll(OBJECT_RUN_OK);
+        check("the monitor distinguishes driver failure from feedback loss",
+              dispatch_seen == 1 && feedback_seen == 0);
+        dev.fail_set = false;
+        object_device_status(w, &status);
 
         /* sample 失败时保持上一次实测，不能把它当零。 */
         u64 last_sample = status.sample_success_at_ns;
@@ -194,6 +206,10 @@ int main(void)
               status.sample_success_at_ns == last_sample &&
               status.sample_attempt_at_ns == object_now_ns() &&
               !object_feedback_fresh(w, object_now_ns(), UINT64_MAX));
+        u32 previous_drifts = drift_seen;
+        monitor_poll(OBJECT_RUN_OK);
+        check("missing feedback is not reported as current drift",
+              feedback_seen == 1 && drift_seen == previous_drifts && dispatch_seen == 1);
         check("a failed sample keeps the last measured value",
               object_state(w, &st) && st.linear[0] == Q(0.2));
 

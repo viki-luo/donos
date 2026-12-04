@@ -91,7 +91,7 @@ static bool wheel_set_velocity(void *ctx, const motion_fixed_t linear[3],
         return wa->motor_set_counts(wa->ctx, counts_per_s);
 }
 
-static bool wheel_sample(void *ctx, object_state_t *out)
+static bool wheel_sample_at(void *ctx, u64 now_ns, object_state_t *out)
 {
         wheel_adapter_t *wa = (wheel_adapter_t *)ctx;
         motion_fixed_t counts, delta, speed;
@@ -116,13 +116,17 @@ static bool wheel_sample(void *ctx, object_state_t *out)
          */
         if (!wa->primed) {
                 wa->last_counts = counts;
+                wa->origin_counts = counts;
+                wa->last_sample_ns = now_ns;
                 wa->primed = true;
-                return true;
+                return false;
         }
 
-        if (fixed_sub_checked(counts, wa->last_counts, &delta) != FIXED_OK)
+        motion_fixed_t relative;
+        if (now_ns <= wa->last_sample_ns ||
+            fixed_sub_checked(counts, wa->last_counts, &delta) != FIXED_OK ||
+            fixed_sub_checked(counts, wa->origin_counts, &relative) != FIXED_OK)
                 return false;
-        wa->last_counts = counts;
 
         /*
          * 位置：把累计计数按轮周长折算。
@@ -142,7 +146,7 @@ static bool wheel_sample(void *ctx, object_state_t *out)
                 if (fixed_mul_checked(travelled, wa->params.radius,
                                       &travelled) != FIXED_OK)
                         return false;
-                if (fixed_mul_checked(delta, travelled, &travelled) != FIXED_OK)
+                if (fixed_mul_checked(relative, travelled, &travelled) != FIXED_OK)
                         return false;
 
                 out->position[0] = wa->params.invert ? -travelled : travelled;
@@ -153,25 +157,20 @@ static bool wheel_sample(void *ctx, object_state_t *out)
          * 除以本物件申报的周期才是速度 —— 把 delta 直接当速度，
          * 会让同一条命令在不同周期下报出不同的「实测」，纯属量纲错误。
          */
-        if (wa->period_ns != 0) {
-                motion_fixed_t period_q;
-
-                /* period_q = period_ns / 1e9，Q32.32 */
-                period_q = (motion_fixed_t)((u128)wa->period_ns << 32) /
-                           (motion_fixed_t)1000000000;
-
-                if (period_q != 0 &&
-                    fixed_div_checked(delta, period_q, &counts_per_s) == FIXED_OK &&
-                    wheel_counts_to_speed(&wa->params, counts_per_s, &speed))
-                        out->linear[0] = speed;
-        }
-
+        motion_fixed_t period_q;
+        if (!motion_sample_interval(now_ns - wa->last_sample_ns, &period_q) ||
+            fixed_div_checked(delta, period_q, &counts_per_s) != FIXED_OK ||
+            !wheel_counts_to_speed(&wa->params, counts_per_s, &speed))
+                return false;
+        out->linear[0] = speed;
+        wa->last_counts = counts;
+        wa->last_sample_ns = now_ns;
         return true;
 }
 
 static const motion_device_ops_t wheel_ops = {
         .set_velocity = wheel_set_velocity,
-        .sample = wheel_sample,
+        .sample_at = wheel_sample_at,
 };
 
 bool wheel_attach(wire_t w, wheel_adapter_t *wa)
@@ -193,6 +192,8 @@ bool wheel_attach(wire_t w, wheel_adapter_t *wa)
 
         wa->primed = false;
         wa->last_counts = 0;
+        wa->origin_counts = 0;
+        wa->last_sample_ns = 0;
 
         return object_attach_device(w, &wheel_ops, wa);
 }
