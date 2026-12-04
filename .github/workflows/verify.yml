@@ -64,6 +64,18 @@ jobs:
                 echo "::error::$line"
               done
             done
+            if [ -f build/bench-x86_64.log ] &&
+               ! grep -q 'bench failures =' build/bench-x86_64.log; then
+              # Diagnostic rerun only; keep the original gate result and serial log.
+              { sleep 5; printf 'stop\ninfo registers\nquit\n'; } |
+                timeout 12 qemu-system-x86_64 -icount shift=0,align=off,sleep=off \
+                  -kernel build/x86_64/selftest/donos.bin -m 256M -display none \
+                  -serial file:build/qemu-x86-diagnostic-serial.log -monitor stdio \
+                  -no-reboot -no-shutdown -d cpu_reset -D build/qemu-x86-reset.log \
+                  > build/qemu-x86-monitor.log 2>&1
+              awk '/RIP=|CR0=|CR2=|Triple fault/ {print "::error::" $0}' \
+                build/qemu-x86-monitor.log build/qemu-x86-reset.log
+            fi
           fi
           exit "$rc"
 
@@ -79,5 +91,6 @@ jobs:
             build/size.log
             build/size-release.log
             build/release-*.log
+            build/qemu-x86-*.log
           if-no-files-found: warn
           retention-days: 7
