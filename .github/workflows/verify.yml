@@ -48,6 +48,7 @@ jobs:
       # 这样没有 API token 的人也能从 Actions 页面看到真正的报错行，
       # 而不是只有一句 "Process completed with exit code 2"。
       - name: 全量门禁 / Full gate
+        id: gate
         run: |
           set +e
           make check-all 2>&1 | tee /tmp/gate.log
@@ -64,20 +65,28 @@ jobs:
                 echo "::error::$line"
               done
             done
-            if [ -f build/bench-x86_64.log ] &&
-               ! grep -q 'bench failures =' build/bench-x86_64.log; then
-              # Diagnostic rerun only; keep the original gate result and serial log.
-              { sleep 5; printf 'stop\ninfo registers\nquit\n'; } |
-                timeout 12 qemu-system-x86_64 -icount shift=0,align=off,sleep=off \
-                  -kernel build/x86_64/selftest/donos.bin -m 256M -display none \
-                  -serial file:build/qemu-x86-diagnostic-serial.log -monitor stdio \
-                  -no-reboot -no-shutdown -d cpu_reset -D build/qemu-x86-reset.log \
-                  > build/qemu-x86-monitor.log 2>&1
-              awk '/RIP=|CR0=|CR2=|Triple fault/ {print "::error::" $0}' \
-                build/qemu-x86-monitor.log build/qemu-x86-reset.log
-            fi
           fi
           exit "$rc"
+
+      - name: 诊断 x86_64 自检停滞 / Diagnose stalled x86_64 self-test
+        if: failure() && steps.gate.outcome == 'failure'
+        run: |
+          if [ ! -f build/bench-x86_64.log ] ||
+             grep -q 'bench failures =' build/bench-x86_64.log; then
+            exit 0
+          fi
+          # Diagnostic rerun only; keep the original gate result and serial log.
+          { sleep 5; printf 'stop\ninfo registers\nquit\n'; } |
+            timeout 12 qemu-system-x86_64 -icount shift=0,align=off,sleep=off \
+              -kernel build/x86_64/selftest/donos.bin -m 256M -display none \
+              -serial file:build/qemu-x86-diagnostic-serial.log -monitor stdio \
+              -no-reboot -no-shutdown -d cpu_reset -D build/qemu-x86-reset.log \
+              > build/qemu-x86-monitor.log 2>&1 || true
+          awk '/RIP=|CR0=|CR2=|Triple fault/ {print "::notice::" $0}' \
+            build/qemu-x86-monitor.log build/qemu-x86-reset.log
+          if ! grep -q 'RIP=' build/qemu-x86-monitor.log; then
+            echo '::warning::QEMU monitor did not return guest registers'
+          fi
 
       # 门禁失败时，日志是唯一能把 CI 现场搬回本地的证据。
       - name: 保存门禁日志 / Save gate logs
