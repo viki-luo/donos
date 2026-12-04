@@ -49,8 +49,9 @@ SECTIONS
                 __rodata_start = .;
         } :text
 
+        /* Collect both regular and medium-model read-only inputs before paging. */
         .rodata : ALIGN(4K) {
-                *(.rodata .rodata.*)
+                *(.rodata .rodata.* .lrodata .lrodata.*)
                 . = ALIGN(4K);
                 __rodata_end = .;
                 __data_start = .;
@@ -61,12 +62,12 @@ SECTIONS
          * 这样 FileSiz 覆盖整段，QEMU 一定会映射它。
          */
         .data : ALIGN(4K) {
-                *(.data .data.*)
+                *(.data .data.* .ldata .ldata.*)
 
                 . = ALIGN(16);
                 __bss_start = .;
-                *(COMMON)
-                *(.bss .bss.*)
+                *(COMMON LARGE_COMMON)
+                *(.bss .bss.* .lbss .lbss.*)
                 . = ALIGN(16);
                 __bss_end = .;
 

@@ -223,7 +223,7 @@ $(BUILD)/%.o: %.S $(CONFIG_STAMP) | dirs
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(OUT): $(OBJS) $(CONFIG_STAMP)
+$(BUILD)/$(OUT): $(OBJS) $(CONFIG_STAMP) arch/$(ARCH)/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 	@echo "=== 构建完成: $@ ==="
 
