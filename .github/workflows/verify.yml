@@ -54,10 +54,9 @@ jobs:
           make check-all 2>&1 | tee /tmp/gate.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            echo "::error::make check-all exited with code $rc"
-            tail -n 40 /tmp/gate.log | while IFS= read -r line; do
-              echo "::error::$line"
-            done
+            report=$(tail -n 40 /tmp/gate.log | tr -d '\r')
+            report=${report//%/%25}
+            printf '::error title=make check-all exited with code %s::%s\n' "$rc" "${report//$'\n'/%0A}"
             for log in build/bench-*.log build/release-*.log; do
               [ -f "$log" ] || continue
               echo "::error::--- $log ---"

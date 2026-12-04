@@ -45,7 +45,8 @@ num_section() {
 }
 
 sym_hex() {
-        nm -n "$1" | awk -v name="$2" '$3 == name { print $1; exit }'
+        # Drain nm even after a match; an early exit can trip pipefail via SIGPIPE.
+        nm -n "$1" | awk -v name="$2" '$3 == name && !found { print $1; found=1 }'
 }
 
 hex_to_dec() {
