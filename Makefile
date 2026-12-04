@@ -505,7 +505,7 @@ $(QUAT_TEST): tests/host/test_quat.c base/base.c base/fixed.c base/quat.c \
               base/object.c base/include/base.h base/include/types.h \
               base/include/fixed.h base/include/quat.h base/include/object.h
 	@mkdir -p build/host
-	$(HOST_CC) $(HOST_CFLAGS) tests/host/test_quat.c -o $@
+	$(HOST_CC) $(HOST_CFLAGS) tests/host/test_quat.c -o $@ -lm
 
 # 确定性模糊：固定种子 → 可复现。语料覆盖 8 类操作（含专门核对 dof
 # 尾部的 apply_tail），不变量由影子表独立对账。
@@ -569,7 +569,7 @@ sanitize:
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
 		-fsanitize-undefined-trap-on-error \
 		tests/host/test_quat.c \
-		-o build/host/test_quat_ubsan.exe
+		-o build/host/test_quat_ubsan.exe -lm
 	@build/host/test_quat_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -fsanitize=undefined \
 		-fsanitize-undefined-trap-on-error \
