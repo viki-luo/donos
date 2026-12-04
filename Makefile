@@ -290,7 +290,7 @@ check:
 	$(MAKE) ARCH=riscv64 SELFTEST=1 >/dev/null; \
 	echo "=== 运行测量与压力测试 / running measurements ==="; \
 	rm -f build/bench-x86_64.log build/bench-riscv64.log; \
-	SELFTEST=1 tools/bench.sh >/dev/null 2>&1; \
+	SELFTEST=1 tools/bench.sh >/dev/null; \
 	for arch in x86_64 riscv64; do \
 		log=build/bench-$$arch.log; \
 		test -s $$log || { echo "缺少日志 $$log"; exit 1; }; \
