@@ -80,7 +80,16 @@ CFLAGS    := --target=$(TARGET_TRIPLE) \
 # lld 会报 "relocation R_X86_64_32S cannot be used against local symbol;
 # recompile with -fPIC"。编译期的 -fno-pie 只影响代码生成，不改变链接器
 # 对输出类型的默认选择，所以必须在链接命令里再明确一次。
+# `-no-pie` 与 `-Wl,--no-pie` 同时给：前者是驱动层开关，后者直接落到 ld.lld。
+#
+# 为什么两个都要：发行版 clang（Ubuntu）默认把可执行文件链成 PIE，而
+# `-mcmodel=kernel/medium` 产生的 R_X86_64_32(S) 绝对重定位在 PIE 里是
+# 非法的，lld 报 "cannot be used against local symbol; recompile with -fPIC"。
+# 实测本机 clang 23 会把 `-no-pie` 转给 lld（产物是 EXEC），但 CI 的
+# clang 18 没转，于是同一棵树在 CI 上失败。把标志同时写进 `-Wl,`，
+# 无论驱动怎么处理，链接器一定看得到。
 LDFLAGS   := --target=$(TARGET_TRIPLE) -nostdlib -fuse-ld=lld -no-pie \
+             -Wl,--no-pie \
              -Wl,-T,arch/$(ARCH)/linker.ld -Wl,--no-rosegment \
              -Wl,-Map,$(BUILD)/kernel.map
 
