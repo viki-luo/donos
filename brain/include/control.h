@@ -64,7 +64,8 @@ bool wheel_control_step(control_loop_t *c, u64 now_ns);
 /*
  * 设置命令的参照系。必须在第一次 step 之前调用。
  *
- * 串联关节的父接线传进来即可；传 WIRE_NONE 恢复为世界。
+ * 串联关节的父接线传进来即可；传 FRAME_WORLD（或 WIRE_NONE）恢复为世界。
+ * 接线无效时返回 false，且保留原有参照系。
  */
 bool control_set_frame(control_loop_t *c, wire_t frame);
 

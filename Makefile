@@ -464,8 +464,10 @@ $(GAIT_TEST): tests/host/test_gait.c brain/gait.c brain/kinematics.c \
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include tests/host/test_gait.c -o $@
 
-$(HANDOVER_TEST): tests/host/test_handover.c brain/handover.c \
-                  brain/include/handover.h brain/include/control.h
+$(HANDOVER_TEST): tests/host/test_handover.c brain/handover.c brain/control.c \
+                  base/base.c base/fixed.c base/quat.c base/object.c \
+                  brain/include/handover.h brain/include/control.h \
+                  $(wildcard base/include/*.h)
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include tests/host/test_handover.c -o $@
 

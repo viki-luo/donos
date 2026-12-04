@@ -19,7 +19,7 @@
 #include "control.h"
 
 typedef enum {
-        CONTROL_NONE = 0,       /* 没有控制器：物件按新鲜度窗口自然过期 */
+        CONTROL_NONE = 0,       /* 没有控制器，不再发命令 */
         CONTROL_SPEED,          /* 速度环：控制线速度 */
         CONTROL_POSITION,       /* 位置环：控制关节角 */
 } control_kind_t;
@@ -43,13 +43,16 @@ bool control_install(control_source_t *cs, control_kind_t kind, wire_t w,
 
 /*
  * 同上，但指定命令的参照系。串联关节必须用它 —— 膝关节的命令相对髋关节，
- * 而不是相对世界。
+ * 而不是相对世界。frame 可以显式传 FRAME_WORLD。
+ *
+ * 契约：**任何一步校验失败都不改变 cs**。安装要么完整生效，要么完全没有发生
+ * —— 一次失败的换控制器不能把正在工作的旧控制器卸掉。
  */
 bool control_install_framed(control_source_t *cs, control_kind_t kind, wire_t w,
                             wire_t frame, u64 period_ns, motion_fixed_t target,
                             motion_fixed_t gain, motion_fixed_t limit);
 
-/* 摘掉当前控制律（物件不再被命令，直到有新的来源）。 */
+/* 摘掉当前控制律：不再发命令，不修改物件已经接受的命令或实测状态。 */
 void control_uninstall(control_source_t *cs);
 
 /*

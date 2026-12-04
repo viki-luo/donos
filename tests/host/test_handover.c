@@ -30,6 +30,19 @@ static void check(const char *what, int ok)
                 failures++;
 }
 
+/* 逐字段比较，避免把结构体填充字节当成控制器状态。 */
+static int same_controller(const control_source_t *a, const control_source_t *b)
+{
+        return a->kind == b->kind && a->installs == b->installs &&
+               a->loop.wire == b->loop.wire && a->loop.frame == b->loop.frame &&
+               a->loop.period_ns == b->loop.period_ns &&
+               a->loop.target == b->loop.target && a->loop.gain == b->loop.gain &&
+               a->loop.limit == b->loop.limit &&
+               a->loop.last_run_ns == b->loop.last_run_ns &&
+               a->loop.commands_sent == b->loop.commands_sent &&
+               a->loop.refusals == b->loop.refusals;
+}
+
 static int near_ratio(motion_fixed_t got, motion_fixed_t want, int permille)
 {
         motion_fixed_t diff = got > want ? got - want : want - got;
@@ -223,17 +236,109 @@ int main(void)
         check("the object is still the same wire and still valid",
               base_wire_valid(w) && object_has_device(w));
 
-        /* ---- 4. 安装失败时旧控制器不能丢 ---- */
+        /* ---- 4. 安装失败时，配置、时刻与计数器都必须保留 ---- */
         {
-                control_kind_t keep = src.kind;
+                control_source_t keep = src;
 
                 check("an invalid install is refused",
                       !control_install(&src, CONTROL_SPEED, w, 0, Q(1), Q(1), Q(1)));
                 check("the previous controller survived the failed install",
-                      src.kind == keep);
+                      same_controller(&src, &keep));
         }
 
-        /* ---- 摘掉之后物件不再被命令 ---- */
+        /* ---- 5. 世界系有效；热插拔后的旧参照系不得复活 ---- */
+        {
+                wire_t stale = object_plug(6, 1000000);
+                check("a temporary reference plugs", stale != WIRE_NONE);
+                object_unplug(stale);
+                wire_t frame = object_plug(6, 1000000);
+                check("the replacement reference gets a fresh handle",
+                      frame != WIRE_NONE && frame != stale && !base_wire_valid(stale));
+
+                control_source_t probe = { 0 };
+                check("the reference probe initializes before its first cycle",
+                      control_install(&probe, CONTROL_SPEED, w, 1000000,
+                                      Q(1), Q(0.5), Q(2)));
+                check("a live reference can be selected",
+                      control_set_frame(&probe.loop, frame) && probe.loop.frame == frame);
+                control_source_t keep = probe;
+                check("a stale reference is refused without changing the loop",
+                      !control_set_frame(&probe.loop, stale) &&
+                      same_controller(&probe, &keep));
+                check("the world reference can be selected explicitly",
+                      control_set_frame(&probe.loop, FRAME_WORLD) &&
+                      probe.loop.frame == FRAME_WORLD);
+                check("WIRE_NONE selects the world reference too",
+                      control_set_frame(&probe.loop, frame) &&
+                      control_set_frame(&probe.loop, WIRE_NONE) &&
+                      probe.loop.frame == FRAME_WORLD);
+                check("a null loop is refused", !control_set_frame(0, frame));
+
+                /* 旧控制器已经运行过：失败不能重置它的节拍或统计。 */
+                keep = src;
+                u32 sets = plant.sets;
+                check("a framed install with a stale reference is refused",
+                      !control_install_framed(&src, CONTROL_SPEED, w, stale,
+                                              1000000, Q(1), Q(1), Q(2)));
+                check("a failed framed install preserves every controller field",
+                      same_controller(&src, &keep));
+                check("a failed install sends no device command", plant.sets == sets);
+                check("the previous controller still sends on its next cycle",
+                      control_step(&src, tick()) && src.kind == keep.kind &&
+                      src.loop.commands_sent == keep.loop.commands_sent + 1 &&
+                      src.loop.refusals == keep.loop.refusals &&
+                      src.installs == keep.installs);
+
+                control_source_t empty = { 0 };
+                control_source_t empty_before = empty;
+                check("a failed first install leaves the source empty",
+                      !control_install_framed(&empty, CONTROL_POSITION, w, stale,
+                                              1000000, Q(1), Q(1), Q(2)) &&
+                      same_controller(&empty, &empty_before));
+                check("a null source is refused",
+                      !control_install_framed(0, CONTROL_SPEED, w, frame,
+                                              1000000, Q(1), Q(1), Q(2)));
+
+                keep = src;
+                check("an invalid kind preserves the previous controller",
+                      !control_install_framed(&src, (control_kind_t)99, w, frame,
+                                              1000000, Q(1), Q(1), Q(2)) &&
+                      same_controller(&src, &keep));
+                check("an invalid target wire preserves the previous controller",
+                      !control_install_framed(&src, CONTROL_SPEED, stale, frame,
+                                              1000000, Q(1), Q(1), Q(2)) &&
+                      same_controller(&src, &keep));
+
+                /* 合法替换只提交一次，首次 step 仍然只排期。 */
+                check("a valid framed replacement is installed",
+                      control_install_framed(&src, CONTROL_SPEED, w, frame,
+                                             1000000, Q(1), Q(0.5), Q(2)));
+                check("a successful replacement commits its complete configuration",
+                      src.kind == CONTROL_SPEED && src.installs == keep.installs + 1 &&
+                      src.loop.wire == w && src.loop.frame == frame &&
+                      src.loop.period_ns == 1000000 && src.loop.target == Q(1) &&
+                      src.loop.gain == Q(0.5) && src.loop.limit == Q(2) &&
+                      src.loop.last_run_ns == 0 && src.loop.commands_sent == 0 &&
+                      src.loop.refusals == 0);
+                check("a framed replacement's first cycle only schedules",
+                      !control_step(&src, tick()) && src.loop.commands_sent == 0);
+                check("a framed replacement sends on the following cycle",
+                      control_step(&src, tick()) && src.loop.commands_sent == 1 &&
+                      src.loop.refusals == 0);
+
+                control_source_t implicit_world = src;
+                control_source_t explicit_world = src;
+                check("implicit and explicit world installs have identical results",
+                      control_install(&implicit_world, CONTROL_POSITION, w,
+                                      1000000, Q(0.5), Q(0.5), Q(2)) &&
+                      control_install_framed(&explicit_world, CONTROL_POSITION, w,
+                                             FRAME_WORLD, 1000000, Q(0.5), Q(0.5), Q(2)) &&
+                      same_controller(&implicit_world, &explicit_world));
+                src = explicit_world;
+                object_unplug(frame);
+        }
+
+        /* ---- 摘掉之后控制器不再发命令 ---- */
         control_uninstall(&src);
         check("after uninstalling there is no controller",
               src.kind == CONTROL_NONE && !control_step(&src, tick()));

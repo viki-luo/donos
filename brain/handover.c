@@ -19,14 +19,26 @@ bool control_install(control_source_t *cs, control_kind_t kind, wire_t w,
                      u64 period_ns, motion_fixed_t target,
                      motion_fixed_t gain, motion_fixed_t limit)
 {
+        return control_install_framed(cs, kind, w, FRAME_WORLD, period_ns,
+                                     target, gain, limit);
+}
+
+bool control_install_framed(control_source_t *cs, control_kind_t kind, wire_t w,
+                            wire_t frame, u64 period_ns, motion_fixed_t target,
+                            motion_fixed_t gain, motion_fixed_t limit)
+{
         control_loop_t fresh;
 
         if (cs == 0 || kind == CONTROL_NONE)
                 return false;
 
         /*
-         * 先把新控制律在**局部**变量里初始化好，成功了才覆盖。
-         * 先清空再初始化会让一次失败的安装把旧控制器也弄丢。
+         * 全部候选参数先在**局部**变量里建好并校验，最后一次性提交。
+         *
+         * 早先先调用 control_install() 覆盖旧控制器，再校验参照系；
+         * 参照系无效时只能 control_uninstall() —— 于是一次失败的安装
+         * 把原本好好的控制器也卸掉了，与「安装失败保留旧控制器」的承诺相反。
+         * 现在任何一步失败都不会触碰 cs。
          */
         bool ok = false;
 
@@ -38,6 +50,11 @@ bool control_install(control_source_t *cs, control_kind_t kind, wire_t w,
         if (!ok)
                 return false;
 
+        /* 参照系在候选对象上设置并校验；FRAME_WORLD 恒有效 */
+        if (!control_set_frame(&fresh, frame))
+                return false;
+
+        /* 提交点：此刻起才是新控制器 */
         cs->kind = kind;
         cs->loop = fresh;
         cs->installs++;
@@ -46,22 +63,6 @@ bool control_install(control_source_t *cs, control_kind_t kind, wire_t w,
          * 刻意不读旧 loop 的任何字段：这里是「换来源」，
          * 不是「交接」。物件自己的实测就是新控制器唯一的初始信息。
          */
-        return true;
-}
-
-bool control_install_framed(control_source_t *cs, control_kind_t kind, wire_t w,
-                            wire_t frame, u64 period_ns, motion_fixed_t target,
-                            motion_fixed_t gain, motion_fixed_t limit)
-{
-        if (!control_install(cs, kind, w, period_ns, target, gain, limit))
-                return false;
-
-        if (!control_set_frame(&cs->loop, frame)) {
-                /* 参照系无效：这次安装整体失败，不能留下半装好的控制器 */
-                control_uninstall(cs);
-                return false;
-        }
-
         return true;
 }
 

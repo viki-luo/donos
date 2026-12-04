@@ -167,14 +167,21 @@ bool joint_angle_from_orientation(const motion_fixed_t q[4],
 
 bool control_set_frame(control_loop_t *c, wire_t frame)
 {
+        wire_t resolved;
+
         if (c == 0)
                 return false;
 
-        /* WIRE_NONE 表示「相对世界」 */
-        c->frame = (frame == WIRE_NONE) ? FRAME_WORLD : frame;
+        /* 世界系不是接线；WIRE_NONE 与 FRAME_WORLD 都表示世界系。 */
+        resolved = (frame == WIRE_NONE) ? FRAME_WORLD : frame;
 
-        /* 参照系必须当下有效，否则命令会静默落到一个死句柄上 */
-        return base_wire_valid(c->frame);
+        /* 世界系永远有效；其余参照系必须当下是一条活接线 */
+        if (resolved != FRAME_WORLD && !base_wire_valid(resolved))
+                return false;
+
+        /* 校验通过才写入：失败不得留下半改的参照系 */
+        c->frame = resolved;
+        return true;
 }
 
 bool joint_control_step(control_loop_t *c, u64 now_ns)
