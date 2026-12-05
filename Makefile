@@ -4,6 +4,7 @@
 # 工具链：clang + lld（能输出裸机 ELF），nasm，qemu
 # 用法：
 #   make              # 构建
+#   make DRIVERS=wheel # 构建带车轮适配器的固件（none / wheel / joint / wheel,joint）
 #   make run          # 在 QEMU 中运行
 #   make debug        # 启动 QEMU 等待 gdb
 #   make clean
@@ -120,6 +121,21 @@ endif
 # 为什么要有这个开关：发布镜像曾经无条件链入整套参考大脑 ——
 # 一个只想要基座的用户，烧进去的固件里带着四足步态。
 # 与「证据不随固件出货」是同一类错误：未经选择的代码进了产品。
+# 目标固件默认不带任何设备适配器：一台没有轮子的板子不应凭空获得
+# 轮子代码，默认更不能要求存在某个具体设备驱动。
+# DRIVERS=wheel|joint|wheel,joint 才把对应适配器编进镜像。
+DRIVERS ?= none
+DRIVER_SRCS :=
+ifeq ($(DRIVERS),wheel)
+DRIVER_SRCS := drivers/motion/wheel_adapter.c
+else ifeq ($(DRIVERS),joint)
+DRIVER_SRCS := drivers/motion/joint_adapter.c
+else ifeq ($(DRIVERS),wheel,joint)
+DRIVER_SRCS := drivers/motion/wheel_adapter.c drivers/motion/joint_adapter.c
+else ifneq ($(DRIVERS),none)
+$(error 不支持的 DRIVERS=$(DRIVERS)，可选 none / wheel / joint / wheel,joint)
+endif
+
 BRAIN ?= minimal
 BRAIN_MINIMAL := brain/brain.c
 BRAIN_ROBOT   := brain/control.c brain/handover.c brain/kinematics.c \
@@ -151,6 +167,7 @@ C_SRCS := $(filter-out $(SELFTEST_ONLY_C), \
             $(BRAIN_SRCS) \
             $(wildcard monitor/*.c) \
             $(wildcard drivers/*.c) \
+            $(DRIVER_SRCS) \
             $(wildcard arch/$(ARCH)/*.c))
 
 # x86_64 用 nasm（.asm）；riscv64 用 clang 汇编（.S）
@@ -182,7 +199,7 @@ endif
 # ---------------------------------------------------------------------
 CONFIG_STAMP := $(BUILD)/.build-config
 
-CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN)
+CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN) DRIVERS=$(DRIVERS)
 
 # 用具名规则而不是解析期 $(shell)：$(shell) 一旦在别的宿主上失败，
 # 戳文件就不会存在，而所有目标文件都把它列为前置依赖，make 会立刻以
@@ -335,7 +352,7 @@ clean:
 # 符号门禁：镜像必须存在、非空，且不含任何未定义符号。
 # 裸机没有运行时库可链接，所以任何 ' U ' 符号都是运行时跳向地址零。
 .PHONY: check-symbols check-docs check-release check-all check-purity \
-        check-single-core check-spdx check-size check-slim \
+        check-single-core check-spdx check-size check-slim check-drivers \
         check-brain-variants bench-latency fuzz \
         host-test sanitize
 check-symbols:
@@ -492,6 +509,19 @@ $(MO_CONF): tests/host/conformance_mo.c drivers/motion/mo_standard.c \
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include tests/host/conformance_mo.c -o $@
 
+# MO-1 条款再跑一遍，但这次被测的是**实际发布的车轮与关节适配器**，
+# 不是 conformance_mo.c 里为测试现写的假设备。真正做换算的代码必须被
+# 同一组条款约束，否则「标准通过」与「适配器可用」是两件事。
+ADAPTER_CONF := build/host/conformance_adapters.exe
+
+$(ADAPTER_CONF): tests/host/conformance_adapters.c \
+                 drivers/motion/wheel_adapter.c drivers/motion/joint_adapter.c \
+                 drivers/include/wheel_adapter.h drivers/include/joint_adapter.h \
+                 drivers/include/mo_standard.h base/include/motion_device.h
+	@mkdir -p build/host
+	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include \
+		tests/host/conformance_adapters.c -o $@
+
 $(JOINT_TEST): tests/host/test_joint.c drivers/motion/joint_adapter.c \
                drivers/include/joint_adapter.h base/include/motion_device.h
 	@mkdir -p build/host
@@ -537,7 +567,7 @@ fuzz: $(FUZZ_TEST)
 		echo "  确定性模糊出现失败"; exit 1; \
 	fi
 
-host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST)
+host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST)
 	@$(HOST_TEST)
 	@$(WIRE_TEST)
 	@$(MONITOR_TEST)
@@ -546,6 +576,7 @@ host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST)
 	@$(WHEEL_TEST)
 	@$(JOINT_TEST)
 	@$(MO_CONF)
+	@$(ADAPTER_CONF)
 	@$(SINCOS_TEST)
 	@$(CONTROL_TEST)
 	@$(HANDOVER_TEST)
@@ -786,6 +817,25 @@ check-single-core:
 check-release: check-symbols check-docs check-purity check-single-core check-spdx
 	@echo "=== 发布前门禁通过 / release gate passed ==="
 
-check-all: check bench-latency check-size check-slim check-brain-variants \
+# 驱动选项门禁：默认镜像不得带车轮/关节驱动符号；显式 DRIVERS=wheel/joint
+# 才应使对应适配器进入镜像。证明「可选固件」确实按选择链接，而不是只写在文档里。
+check-drivers:
+	@set -e; \
+	$(MAKE) ARCH=x86_64 SELFTEST=0 DRIVERS=none >/dev/null; \
+	img=build/x86_64/donos.bin; \
+	if $(NM) $$img | grep -qE ' (wheel_attach|wheel_speed_to_counts|joint_attach|joint_counts_to_angle)$$'; then \
+		echo "DRIVERS=none 的镜像里出现了适配器符号"; exit 1; \
+	fi; \
+	$(MAKE) ARCH=x86_64 SELFTEST=0 DRIVERS=wheel >/dev/null; \
+	if ! $(NM) $$img | grep -q ' wheel_attach'; then \
+		echo "DRIVERS=wheel 未把适配器编进镜像"; exit 1; \
+	fi; \
+	$(MAKE) ARCH=x86_64 SELFTEST=0 DRIVERS=none >/dev/null; \
+	if $(NM) $$img | grep -qE ' (wheel_attach|wheel_speed_to_counts|joint_attach|joint_counts_to_angle)$$'; then \
+		echo "切回 DRIVERS=none 后镜像恢复不了不带驱动的状态（配置戳缺失）"; exit 1; \
+	fi; \
+	echo "  ok   默认镜像不带适配器；DRIVERS=wheel 链接进镜像；可回切"
+
+check-all: check bench-latency check-size check-slim check-brain-variants check-drivers \
            host-test fuzz sanitize check-release
 	@echo "=== 全部门禁通过 / all gates passed ==="

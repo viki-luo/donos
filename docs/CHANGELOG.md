@@ -10,6 +10,15 @@
 
 ## [Unreleased] / 未发布
 
+### Added / 新增
+
+- **设备命令回执与反馈新鲜度**：物件侧新增 `object_device_status()` 与 `object_feedback_fresh()`（见 `docs/device-feedback.md`）。驱动返回布尔值现在被记录为可审计的执行结果（`ACCEPTED/FAILED/BLOCKED_FRAME/NO_CALLBACK`），每条新命令重置回执、达到序号上限时拒绝新命令；`sample_at(ctx, now_ns, out)` 使成功采样带有时间，车轮与关节适配器按两次成功采样间隔估速，车轮位置改为挂接以来的累计位移。**驱动接受不等于物理运动**；大脑和监视器据此区分“驱动失败”“断链”和“实测过期”，监视器新增 `MON_E_DISPATCH` / `MON_E_FEEDBACK`，且不会用过期反馈参与偏差、越速判定或纠偏
+  / **device receipts and feedback freshness**: `object_device_status()` / `object_feedback_fresh()` (see `docs/device-feedback.md`). Driver booleans are recorded as auditable dispatch results; a new command resets its receipt, and a sequence-limit object refuses new commands. `sample_at(ctx, now_ns, out)` timestamps successful samples; the wheel and joint adapters derive speed from the interval between successive successful samples, and wheel position accumulates since attach. **Driver acceptance is not physical motion**; brain and monitor can now distinguish driver failure, a broken chain and stale feedback. The monitor gained `MON_E_DISPATCH` / `MON_E_FEEDBACK` and only uses fresh feedback for drift/rate checks
+- **`DRIVERS` 构建选项（`none` / `wheel` / `joint` / `wheel,joint`）**：默认发布镜像不再有任何设备适配器符号；显式启用后才会编进对应驱动。`make check-drivers` 断言默认镜像无适配器符号、`DRIVERS=wheel` 带入车轮适配器、切回 `none` 后符号消失；**头文件依赖**现在由编译器生成（`-MMD -MP`），修改头文件不再可能复用过期目标文件
+  / **`DRIVERS` build option (`none` / `wheel` / `joint` / `wheel,joint`)**: the default release image carries no adapter symbols; they are linked only when requested. `make check-drivers` asserts the default image has none, `DRIVERS=wheel` brings in the wheel adapter, and switching back removes them. **Header dependencies** now come from the compiler (`-MMD -MP`), so editing a header can no longer leave stale objects linked
+- **真实适配器的一致性套件** `tests/host/conformance_adapters.c`：对**实际发布的**车轮与关节适配器跑同一组 MO-1 条款（S-1/S-2/S-3/S-4/S-7/S-8 与 D-1），假硬件只提供计数器，换算代码必须由适配器自己完成；此前一致性只对为测试现写的假设备成立
+  / **conformance suite for the real adapters** `tests/host/conformance_adapters.c`: the MO-1 clauses (S-1/S-2/S-3/S-4/S-7/S-8 and D-1) run against the **actually shipped** wheel and joint adapters. The fake hardware only supplies a counter; conversion is exercised through the real adapter code. Until now conformance only held for test-specific stub devices
+
 ### Changed / 变更 — **项目更名为 DONos**
 
 - **项目名从 liteOS 改为 DONos**：改名覆盖三种形态 —— 正文 `liteOS` → `DONos`、宏与头文件保护 `LITEOS_*` → `DONOS_*`（含 `DONOS_SELFTEST`）、镜像名 `liteos.bin` → `donos.bin`。涉及 42 个文件：源码、链接脚本、Makefile、`tools/*.sh`、`.github/workflows/*.yml`、`CITATION.cff`、`LICENSE` 首行与全部中英文文档。全库已核对无旧名残留。**注意**：`DONos` 与华为的 `LiteOS` 无关，改名同时消除了这一名称撞车
