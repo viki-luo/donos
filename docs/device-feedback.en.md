@@ -19,17 +19,17 @@ Wheel and joint adapters use the timed entry point. The first encoder reading on
 
 The time argument suits synchronous sampling. Asynchronous devices must ensure a successful callback publishes a sample consistent with that instant; this interface does not prove hardware acquisition time for cached data.
 
-## D-01: timed-motion contract (agreed, not implemented)
+## D-01: timed motion (implemented, object-side)
 
-`duration_ns` keeps its meaning as the command acceptance window and is never reinterpreted as run time.
+Timed motion lives on the object side (`object_timed_start/status/cancel`); the base stores no countdown and gains no stop primitive. `duration_ns` keeps its meaning as the command acceptance window and is never reinterpreted as run time.
 
-A later timed-motion extension lives on the object side:
+Semantics (each verified by `tests/host/test_timed.c`):
 
-1. The run starts at the execution instant when the driver first accepts the new command; reject the request when the deadline would overflow.
-2. The object or device stores the deadline. The base stores no countdown and gains no stop primitive.
-3. At expiry, request zero velocity at the next execution opportunity and record "expired", "zero requested" and "driver accepted" separately. A missing driver cannot be reported as stopped. Worst-case lateness is bounded by the execution period and driver latency.
-4. Only fresh, valid independent feedback meeting a brain-chosen speed threshold for a brain-chosen duration may report "feedback-confirmed stop". Driver acceptance of zero is not rest.
-5. A new command replaces the old command and its old deadline; associate deadlines by command sequence. Device replacement and a broken chain must report interruption and must not hand the old task to a new device.
-6. Tests must separately cover failed first dispatch, delayed acceptance, deadline overflow, missed samples, driver refusal of zero, feedback loss and task replacement. Physical stopping latency requires a real bench recording.
+1. The task binds to the current accepted command sequence; the run starts at the first driver-**accepted** motion dispatch. Earlier failed dispatches or broken frames never start the clock.
+2. The deadline is computed at that start; if the addition would overflow, the task is interrupted (`INTERRUPTED / E_DEADLINE_OVERFLOW`), the receipt records `BLOCKED_TIMED`, and non-zero motion never reaches the driver.
+3. At expiry the next execution opportunity rewrites the command to zero and requests dispatch; "expired", "zero requested" and "driver accepted" are recorded separately. Driver refusal of zero never advances to accepted.
+4. Only after driver-accepted zero, with fresh independent feedback meeting a brain-chosen speed threshold and hold duration (`object_stop_rule_t`), is "feedback-confirmed stop" recorded. A feedback gap resets the hold; it must elapse again after recovery.
+5. A new command (`E_REPLACED`), device replacement (`E_DEVICE`), broken chain (`E_FRAME`) or missing write callback (`E_NO_CALLBACK`) interrupts the task; the old task is never handed to a new command or device.
+6. Mutation gate: `make check-timed-motion` runs `tools/falsify-timed-motion.sh`, where eight defects (detached sequence, failed zero counted as accepted, stale feedback confirming stop, device change without interruption, overflowing deadline continuing, broken chain continuing, replacement without interruption, lost baseline) must each turn the suite red.
 
-This round defines the contract only and provides no timed execution API. Software tests and QEMU do not establish unattended operation on real hardware.
+Bench evidence: `tools/bench_log.py` validates a real JSONL bench log for ordering, receipts and stop-confirmation relations (`--self-test` runs inside `make check-bench-log`); `--expect` requires a chosen scenario to appear in the log. It performs structural validation only and never manufactures hardware evidence; physical stopping latency still requires a real bench recording, and passing software gates does not establish unattended operation on real hardware.

@@ -139,7 +139,8 @@ monitor_stats_t monitor_poll(object_run_status_t run_status)
                         u64 period = 0;
                         if (object_device_status(e->wire, &device) &&
                             (device.dispatch == OBJECT_DISPATCH_FAILED ||
-                             device.dispatch == OBJECT_DISPATCH_NO_CALLBACK))
+                             device.dispatch == OBJECT_DISPATCH_NO_CALLBACK ||
+                             device.dispatch == OBJECT_DISPATCH_BLOCKED_TIMED))
                                 report(MON_E_DISPATCH, e->wire, &events);
                         object_declared(e->wire, &unit, &period);
                         feedback_fresh = object_feedback_fresh(e->wire, object_now_ns(),

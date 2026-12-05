@@ -353,7 +353,7 @@ clean:
 # 裸机没有运行时库可链接，所以任何 ' U ' 符号都是运行时跳向地址零。
 .PHONY: check-symbols check-docs check-release check-all check-purity \
         check-single-core check-spdx check-size check-slim check-drivers \
-        check-brain-variants bench-latency fuzz \
+        check-brain-variants bench-latency fuzz check-timed-motion check-bench-log \
         host-test sanitize
 check-symbols:
 	@set -e; \
@@ -397,6 +397,7 @@ check-purity:
 	echo "  ok   base/base.c 只提到接线与原语"
 
 HOST_CC     ?= clang
+PYTHON      ?= python3
 HOST_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror \
                -Ibase/include
 HOST_TEST   := build/host/test_fixed.exe
@@ -428,6 +429,14 @@ QUAT_TEST := build/host/test_quat.exe
 
 # 真实设备挂接：证明实测来自设备而不是命令的副本。
 DEVICE_TEST := build/host/test_device.exe
+
+# 定时运动：到期、零速请求、驱动接受与反馈确认停止分别验证。
+TIMED_TEST := build/host/test_timed.exe
+
+$(TIMED_TEST): tests/host/test_timed.c base/base.c base/fixed.c base/quat.c \
+               base/object.c base/include/object.h base/include/motion_device.h
+	@mkdir -p build/host
+	$(HOST_CC) $(HOST_CFLAGS) tests/host/test_timed.c -o $@
 
 # 车轮适配器：轮径/减速比/编码器换算只在适配器里，物件侧仍是 m/s。
 WHEEL_TEST := build/host/test_wheel.exe
@@ -567,12 +576,16 @@ fuzz: $(FUZZ_TEST)
 		echo "  确定性模糊出现失败"; exit 1; \
 	fi
 
-host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST)
+check-bench-log:
+	@$(PYTHON) tools/bench_log.py --self-test
+
+host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(TIMED_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST) check-bench-log
 	@$(HOST_TEST)
 	@$(WIRE_TEST)
 	@$(MONITOR_TEST)
 	@$(QUAT_TEST)
 	@$(DEVICE_TEST)
+	@$(TIMED_TEST)
 	@$(WHEEL_TEST)
 	@$(JOINT_TEST)
 	@$(MO_CONF)
@@ -615,6 +628,11 @@ sanitize:
 		tests/host/test_device.c \
 		-o build/host/test_device_ubsan.exe
 	@build/host/test_device_ubsan.exe
+	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
+		-fsanitize-undefined-trap-on-error \
+		tests/host/test_timed.c \
+		-o build/host/test_timed_ubsan.exe
+	@build/host/test_timed_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -Idrivers/include -fsanitize=undefined \
 		-fsanitize-undefined-trap-on-error \
 		tests/host/test_wheel.c \
@@ -836,6 +854,9 @@ check-drivers:
 	fi; \
 	echo "  ok   默认镜像不带适配器；DRIVERS=wheel 链接进镜像；可回切"
 
+check-timed-motion:
+	@bash tools/falsify-timed-motion.sh
+
 check-all: check bench-latency check-size check-slim check-brain-variants check-drivers \
-           host-test fuzz sanitize check-release
+           host-test fuzz sanitize check-release check-timed-motion
 	@echo "=== 全部门禁通过 / all gates passed ==="

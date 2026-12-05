@@ -56,6 +56,7 @@ typedef struct {
          * 执行层不再自己积分 —— 设备才是唯一知道「实际动了多少」的一方。
          */
         object_device_status_t device_status;
+        object_timed_status_t timed;
         const motion_device_ops_t *dev;
         void                      *dev_ctx;
 } object_t;
@@ -68,6 +69,24 @@ static object_t objects[OBJECT_MAX];
  */
 static u64 last_run_ns;
 static bool run_clock_started;
+
+static bool timed_active(const object_t *o)
+{
+        return o->timed.state == OBJECT_TIMED_ARMED ||
+               o->timed.state == OBJECT_TIMED_RUNNING ||
+               o->timed.state == OBJECT_TIMED_EXPIRED ||
+               o->timed.state == OBJECT_TIMED_ZERO_REQUESTED ||
+               o->timed.state == OBJECT_TIMED_ZERO_ACCEPTED;
+}
+
+static void timed_interrupt(object_t *o, object_timed_interrupt_t why)
+{
+        if (!timed_active(o))
+                return;
+        o->timed.state = OBJECT_TIMED_INTERRUPTED;
+        o->timed.interrupted_by = why;
+        o->timed.stop_since_ns = 0;
+}
 
 /* 把一段内存清零，不依赖 libc（freestanding） */
 static void zero(void *p, u64 n)
@@ -107,6 +126,7 @@ void object_init(void)
                 zero(&objects[i].cap, sizeof(objects[i].cap));
                 objects[i].described = false;
                 zero(&objects[i].device_status, sizeof(objects[i].device_status));
+                zero(&objects[i].timed, sizeof(objects[i].timed));
                 objects[i].dev = 0;
                 objects[i].dev_ctx = 0;
         }
@@ -174,6 +194,7 @@ wire_t object_plug(u32 unit, u64 period_ns)
                 zero(&objects[i].cap, sizeof(objects[i].cap));
                 objects[i].described = false;
                 zero(&objects[i].device_status, sizeof(objects[i].device_status));
+                zero(&objects[i].timed, sizeof(objects[i].timed));
                 objects[i].dev = 0;
                 objects[i].dev_ctx = 0;
 
@@ -274,6 +295,10 @@ motion_status_t object_submit(wire_t w, u64 now_ns,
 
         if (o->device_status.command_sequence == UINT64_MAX)
                 return MOTION_E_INVAL;
+        if (timed_active(o))
+                timed_interrupt(o, OBJECT_TIMED_E_REPLACED);
+        else if (o->timed.state == OBJECT_TIMED_CONFIRMED_STOP)
+                zero(&o->timed, sizeof(o->timed));
         o->device_status.command_sequence++;
         o->device_status.dispatch_sequence = o->device_status.command_sequence;
         o->device_status.dispatch = OBJECT_DISPATCH_PENDING;
@@ -846,6 +871,78 @@ bool object_feedback_fresh(wire_t w, u64 now_ns, u64 max_age_ns)
                now_ns - o->device_status.sample_success_at_ns <= max_age_ns;
 }
 
+bool object_timed_start(wire_t w, u64 run_ns,
+                        const object_stop_rule_t *rule)
+{
+        object_t *o = find_by_wire(w);
+        u64 now_ns;
+
+        if (o == 0 || rule == 0 || run_ns == 0 || o->dev == 0)
+                return false;
+        if (o->dev->sample == 0 && o->dev->sample_at == 0)
+                return false;
+        if (rule->linear_speed_max < 0 || rule->angular_speed_max < 0)
+                return false;
+        if (timed_active(o) || o->device_status.command_sequence == 0)
+                return false;
+        /* Arming after acceptance would backdate the task's starting point. */
+        if (o->device_status.dispatch_sequence ==
+                    o->device_status.command_sequence &&
+            o->device_status.dispatch == OBJECT_DISPATCH_ACCEPTED)
+                return false;
+
+        now_ns = object_now_ns();
+        if (now_ns > UINT64_MAX - run_ns)
+                return false;
+
+        zero(&o->timed, sizeof(o->timed));
+        o->timed.state = OBJECT_TIMED_ARMED;
+        o->timed.command_sequence = o->device_status.command_sequence;
+        o->timed.requested_at_ns = now_ns;
+        o->timed.run_ns = run_ns;
+        o->timed.rule.linear_speed_max = rule->linear_speed_max;
+        o->timed.rule.angular_speed_max = rule->angular_speed_max;
+        o->timed.rule.hold_ns = rule->hold_ns;
+        o->timed.rule.max_sample_age_ns = rule->max_sample_age_ns;
+        return true;
+}
+
+bool object_timed_status(wire_t w, object_timed_status_t *out)
+{
+        object_t *o = find_by_wire(w);
+
+        if (o == 0 || out == 0)
+                return false;
+        out->state = o->timed.state;
+        out->interrupted_by = o->timed.interrupted_by;
+        out->command_sequence = o->timed.command_sequence;
+        out->requested_at_ns = o->timed.requested_at_ns;
+        out->run_ns = o->timed.run_ns;
+        out->started_at_ns = o->timed.started_at_ns;
+        out->deadline_ns = o->timed.deadline_ns;
+        out->expired_at_ns = o->timed.expired_at_ns;
+        out->zero_requested_at_ns = o->timed.zero_requested_at_ns;
+        out->zero_accepted_at_ns = o->timed.zero_accepted_at_ns;
+        out->sample_success_at_ns = o->timed.sample_success_at_ns;
+        out->stop_since_ns = o->timed.stop_since_ns;
+        out->confirmed_stop_at_ns = o->timed.confirmed_stop_at_ns;
+        out->rule.linear_speed_max = o->timed.rule.linear_speed_max;
+        out->rule.angular_speed_max = o->timed.rule.angular_speed_max;
+        out->rule.hold_ns = o->timed.rule.hold_ns;
+        out->rule.max_sample_age_ns = o->timed.rule.max_sample_age_ns;
+        return true;
+}
+
+bool object_timed_cancel(wire_t w)
+{
+        object_t *o = find_by_wire(w);
+
+        if (o == 0)
+                return false;
+        zero(&o->timed, sizeof(o->timed));
+        return true;
+}
+
 bool object_attach_device(wire_t w, const void *ops, void *ctx)
 {
         object_t *o = find_by_wire(w);
@@ -856,6 +953,7 @@ bool object_attach_device(wire_t w, const void *ops, void *ctx)
          * 只有 ops == 0 表示摘除。ctx 允许为 0：无状态设备是合法实现，
          * 把「没有上下文」当成「摘除设备」会让这类设备根本挂不上。
          */
+        timed_interrupt(o, OBJECT_TIMED_E_DEVICE);
         reset_device_status(o);
         if (ops == 0) {
                 o->dev = 0;
@@ -873,6 +971,7 @@ void object_detach_device(wire_t w)
         object_t *o = find_by_wire(w);
         if (o == 0)
                 return;
+        timed_interrupt(o, OBJECT_TIMED_E_DEVICE);
         reset_device_status(o);
         o->dev = 0;
         o->dev_ctx = 0;
@@ -882,6 +981,45 @@ bool object_has_device(wire_t w)
 {
         object_t *o = find_by_wire(w);
         return o != 0 && o->dev != 0;
+}
+
+static bool timed_speed_within(motion_fixed_t value, motion_fixed_t limit)
+{
+        return value >= -limit && value <= limit;
+}
+
+static void timed_sample_result(object_t *o, u64 now_ns, bool sampled_ok)
+{
+        bool within = true;
+
+        if (sampled_ok && o->timed.state != OBJECT_TIMED_NONE)
+                o->timed.sample_success_at_ns = now_ns;
+        if (o->timed.state != OBJECT_TIMED_ZERO_ACCEPTED)
+                return;
+
+        if (!sampled_ok ||
+            !object_feedback_fresh(o->wire, now_ns,
+                                   o->timed.rule.max_sample_age_ns)) {
+                o->timed.stop_since_ns = 0;
+                return;
+        }
+        for (u8 i = 0; i < 3; i++) {
+                if (!timed_speed_within(o->state.linear[i],
+                                        o->timed.rule.linear_speed_max) ||
+                    !timed_speed_within(o->state.angular[i],
+                                        o->timed.rule.angular_speed_max))
+                        within = false;
+        }
+        if (!within) {
+                o->timed.stop_since_ns = 0;
+                return;
+        }
+        if (o->timed.stop_since_ns == 0)
+                o->timed.stop_since_ns = now_ns;
+        if (now_ns - o->timed.stop_since_ns >= o->timed.rule.hold_ns) {
+                o->timed.state = OBJECT_TIMED_CONFIRMED_STOP;
+                o->timed.confirmed_stop_at_ns = now_ns;
+        }
 }
 
 static void object_step(object_t *o, u64 now_ns)
@@ -899,24 +1037,65 @@ static void object_step(object_t *o, u64 now_ns)
         if (o->dev != 0) {
                 motion_fixed_t linear[3];
                 motion_fixed_t angular[3];
+                bool zero_attempt = false;
+                bool sampled_ok = false;
+                bool driver_ok;
 
                 for (u8 i = 0; i < 3; i++) {
                         linear[i]  = o->cmd_motion[i];
                         angular[i] = o->cmd_motion[3 + i];
                 }
 
-                /* A failed resolution inhibits writes, not independent feedback.
-                 * On success the driver still takes the relative command. */
                 o->device_status.dispatch_sequence = o->device_status.command_sequence;
                 o->device_status.dispatch_at_ns = now_ns;
-                if (object_resolve(o->wire, r) != OBJECT_RESOLVE_OK)
+                if (object_resolve(o->wire, r) != OBJECT_RESOLVE_OK) {
                         o->device_status.dispatch = OBJECT_DISPATCH_BLOCKED_FRAME;
-                else if (o->dev->set_velocity == 0)
+                        timed_interrupt(o, OBJECT_TIMED_E_FRAME);
+                } else if (o->dev->set_velocity == 0) {
                         o->device_status.dispatch = OBJECT_DISPATCH_NO_CALLBACK;
-                else
-                        o->device_status.dispatch =
-                                o->dev->set_velocity(o->dev_ctx, linear, angular) ?
+                        timed_interrupt(o, OBJECT_TIMED_E_NO_CALLBACK);
+                } else if (o->timed.state == OBJECT_TIMED_ARMED &&
+                           now_ns > UINT64_MAX - o->timed.run_ns) {
+                        /* Refuse before sending non-zero motion to the driver. */
+                        o->device_status.dispatch = OBJECT_DISPATCH_BLOCKED_TIMED;
+                        timed_interrupt(o, OBJECT_TIMED_E_DEADLINE_OVERFLOW);
+                } else {
+                        if (o->timed.state == OBJECT_TIMED_RUNNING &&
+                            now_ns >= o->timed.deadline_ns) {
+                                o->timed.state = OBJECT_TIMED_EXPIRED;
+                                o->timed.expired_at_ns = now_ns;
+                        }
+                        if (o->timed.state == OBJECT_TIMED_EXPIRED) {
+                                o->timed.state = OBJECT_TIMED_ZERO_REQUESTED;
+                                o->timed.zero_requested_at_ns = now_ns;
+                                for (u8 i = 0; i < MOTION_DOF_MAX; i++)
+                                        o->cmd_motion[i] = 0;
+                        }
+                        if (o->timed.state == OBJECT_TIMED_ZERO_REQUESTED ||
+                            o->timed.state == OBJECT_TIMED_ZERO_ACCEPTED ||
+                            o->timed.state == OBJECT_TIMED_CONFIRMED_STOP) {
+                                zero_attempt = true;
+                                for (u8 i = 0; i < 3; i++) {
+                                        linear[i] = 0;
+                                        angular[i] = 0;
+                                }
+                        }
+
+                        driver_ok = o->dev->set_velocity(o->dev_ctx, linear, angular);
+                        o->device_status.dispatch = driver_ok ?
                                 OBJECT_DISPATCH_ACCEPTED : OBJECT_DISPATCH_FAILED;
+                        if (driver_ok && zero_attempt) {
+                                if (o->timed.zero_accepted_at_ns == 0)
+                                        o->timed.zero_accepted_at_ns = now_ns;
+                                if (o->timed.state != OBJECT_TIMED_CONFIRMED_STOP)
+                                        o->timed.state = OBJECT_TIMED_ZERO_ACCEPTED;
+                        } else if (driver_ok &&
+                                   o->timed.state == OBJECT_TIMED_ARMED) {
+                                o->timed.started_at_ns = now_ns;
+                                o->timed.deadline_ns = now_ns + o->timed.run_ns;
+                                o->timed.state = OBJECT_TIMED_RUNNING;
+                        }
+                }
 
                 o->device_status.sample_attempt_at_ns = now_ns;
                 o->device_status.sample = o->dev->sample == 0 && o->dev->sample_at == 0 ?
@@ -929,7 +1108,7 @@ static void object_step(object_t *o, u64 now_ns)
                          * 生成 memcpy，而 freestanding 构建没有 libc，
                          * 链接期就会缺符号。
                          */
-                        bool sampled_ok = o->dev->sample_at != 0 ?
+                        sampled_ok = o->dev->sample_at != 0 ?
                                 o->dev->sample_at(o->dev_ctx, now_ns, &sampled) :
                                 o->dev->sample(o->dev_ctx, &sampled);
                         if (sampled_ok) {
@@ -946,6 +1125,7 @@ static void object_step(object_t *o, u64 now_ns)
                                                 sampled.orientation[i];
                         }
                 }
+                timed_sample_result(o, now_ns, sampled_ok);
 
                 o->step_count++;
                 return;

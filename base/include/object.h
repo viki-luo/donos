@@ -65,7 +65,8 @@ typedef enum {
         OBJECT_DISPATCH_ACCEPTED,
         OBJECT_DISPATCH_FAILED,
         OBJECT_DISPATCH_BLOCKED_FRAME,
-        OBJECT_DISPATCH_NO_CALLBACK
+        OBJECT_DISPATCH_NO_CALLBACK,
+        OBJECT_DISPATCH_BLOCKED_TIMED
 } object_dispatch_result_t;
 
 typedef enum {
@@ -92,6 +93,66 @@ bool object_device_status(wire_t w, object_device_status_t *out);
 /* Caller chooses the maximum age; a failed latest attempt is never fresh. */
 bool object_feedback_fresh(wire_t w, u64 now_ns, u64 max_age_ns);
 
+/* Timed motion is an object-side task attached to the current accepted command.
+ * The deadline starts when the driver first accepts that command. Expiry,
+ * requesting zero, driver acceptance of zero and feedback-confirmed rest are
+ * distinct facts. The base stores none of this state. */
+typedef enum {
+        OBJECT_TIMED_NONE = 0,
+        OBJECT_TIMED_ARMED,
+        OBJECT_TIMED_RUNNING,
+        OBJECT_TIMED_EXPIRED,
+        OBJECT_TIMED_ZERO_REQUESTED,
+        OBJECT_TIMED_ZERO_ACCEPTED,
+        OBJECT_TIMED_CONFIRMED_STOP,
+        OBJECT_TIMED_INTERRUPTED
+} object_timed_state_t;
+
+typedef enum {
+        OBJECT_TIMED_E_NONE = 0,
+        OBJECT_TIMED_E_REPLACED,
+        OBJECT_TIMED_E_DEVICE,
+        OBJECT_TIMED_E_FRAME,
+        OBJECT_TIMED_E_NO_CALLBACK,
+        OBJECT_TIMED_E_DEADLINE_OVERFLOW
+} object_timed_interrupt_t;
+
+typedef struct {
+        motion_fixed_t linear_speed_max;  /* every linear axis must be within */
+        motion_fixed_t angular_speed_max; /* every angular axis must be within */
+        u64 hold_ns;                     /* fresh evidence must persist */
+        u64 max_sample_age_ns;           /* caller-selected freshness bound */
+} object_stop_rule_t;
+
+typedef struct {
+        object_timed_state_t state;
+        object_timed_interrupt_t interrupted_by;
+        u64 command_sequence;
+        u64 requested_at_ns;
+        u64 run_ns;
+        u64 started_at_ns;          /* first driver acceptance of motion */
+        u64 deadline_ns;
+        u64 expired_at_ns;
+        u64 zero_requested_at_ns;
+        u64 zero_accepted_at_ns;
+        u64 sample_success_at_ns;
+        u64 stop_since_ns;
+        u64 confirmed_stop_at_ns;
+        object_stop_rule_t rule;
+} object_timed_status_t;
+
+/* Arm the current accepted command before its first driver dispatch.
+ * A real device with a sample callback is required. False leaves the current
+ * task and command untouched. now_ns comes from object_now_ns(), not a second
+ * clock. Calling twice for one active task is refused. */
+bool object_timed_start(wire_t w, u64 run_ns,
+                        const object_stop_rule_t *rule);
+
+/* Read the current (or most recently interrupted/completed) task. */
+bool object_timed_status(wire_t w, object_timed_status_t *out);
+
+/* Cancel only the timer; this does not change motion or claim physical rest. */
+bool object_timed_cancel(wire_t w);
 
 /*
  * 能力：物件自述的「我能做什么」，基本不变。
