@@ -61,6 +61,10 @@ make ARCH=riscv64
 tools/bench.sh
 ```
 
+### 2.4 Host-scale invariants and timed motion
+
+`tests/host/test_soak.c` performs 200,000 command switches and 4,000 hot-plug cycles on one monotonic timeline, checking sequence non-wrap, receipt isolation, non-regressing sample success time, no timed-task inheritance across commands, and no departed-handle resurrection; the measured result is `soak failures = 0`. `tests/host/test_timed.c` and `tools/falsify-timed-motion.sh` separately verify the timed-stop state machine and eight fault mutants. These are **E1 + E2 host results**, not physical hours, hardware stopping latency or endurance evidence. The executable real-bench procedure is in [hardware-bench.en.md](hardware-bench.en.md).
+
 ## 3. Final measurement results
 
 **Evidence grades**: every conclusion in this document carries its source, so that an argument is never presented as a measurement.

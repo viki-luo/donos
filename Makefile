@@ -370,7 +370,7 @@ check-symbols:
 # 文档门禁：中英文必须成对存在，且不得残留发布占位符
 check-docs:
 	@set -e; \
-	for pair in design conformance assessment boot; do \
+	for pair in design conformance assessment boot device-feedback hardware-bench; do \
 		test -f docs/$$pair.md || { echo "缺少 docs/$$pair.md"; exit 1; }; \
 		test -f docs/$$pair.en.md || { echo "缺少 docs/$$pair.en.md"; exit 1; }; \
 	done; \
@@ -432,6 +432,14 @@ DEVICE_TEST := build/host/test_device.exe
 
 # 定时运动：到期、零速请求、驱动接受与反馈确认停止分别验证。
 TIMED_TEST := build/host/test_timed.exe
+
+# 长程不变量浸泡：序号不回绕、成功时间不倒退、任务不跨命令继承。
+SOAK_TEST := build/host/test_soak.exe
+
+$(SOAK_TEST): tests/host/test_soak.c base/base.c base/fixed.c base/quat.c \
+              base/object.c base/include/object.h base/include/motion_device.h
+	@mkdir -p build/host
+	$(HOST_CC) $(HOST_CFLAGS) tests/host/test_soak.c -o $@
 
 $(TIMED_TEST): tests/host/test_timed.c base/base.c base/fixed.c base/quat.c \
                base/object.c base/include/object.h base/include/motion_device.h
@@ -579,13 +587,14 @@ fuzz: $(FUZZ_TEST)
 check-bench-log:
 	@$(PYTHON) tools/bench_log.py --self-test
 
-host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(TIMED_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST) check-bench-log
+host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(TIMED_TEST) $(SOAK_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST) check-bench-log
 	@$(HOST_TEST)
 	@$(WIRE_TEST)
 	@$(MONITOR_TEST)
 	@$(QUAT_TEST)
 	@$(DEVICE_TEST)
 	@$(TIMED_TEST)
+	@$(SOAK_TEST)
 	@$(WHEEL_TEST)
 	@$(JOINT_TEST)
 	@$(MO_CONF)

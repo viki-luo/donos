@@ -61,6 +61,10 @@ make ARCH=riscv64
 tools/bench.sh
 ```
 
+### 2.4 宿主长程不变量与定时运动
+
+`tests/host/test_soak.c` 在同一条单调时间轴上执行 200,000 次命令切换和 4,000 次热插拔，逐项检查命令序号不回绕、回执不串用、成功采样时间不倒退、定时任务不跨命令继承、离开句柄不复活；实测 `soak failures = 0`。`tests/host/test_timed.c` 与 `tools/falsify-timed-motion.sh` 还分别验证定时停止状态机和八种故障变异。以上属于 **E1 + E2 的宿主证据**，不是物理时数、真机停止延迟或硬件耐久性证明。真实台架的执行流程见 [hardware-bench.md](hardware-bench.md)。
+
 ## 3. 最终测量结果
 
 **证据等级**：本文每条结论都标注来源，不允许把论证当实测。
