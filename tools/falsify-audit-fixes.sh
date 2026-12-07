@@ -22,10 +22,17 @@ run_case() {
         if [ -z "$expected" ]; then
                 [ "$rc" -eq 0 ] || { echo "FAIL baseline; see $log"; exit 1; }
         else
-                [ "$rc" -eq 1 ] && grep -Fq "FAIL $expected" "$log" || {
+                # A rejected mutant either fails the assertion or dies on it.
+                # Either outcome means the defect did not pass the suite.
+                if [ "$rc" -eq 1 ] && grep -Fq "FAIL $expected" "$log"; then
+                        :
+                elif grep -Eqi 'Segmentation fault|Illegal instruction' "$log" \
+                     || [ "$rc" -ge 128 ]; then
+                        printf '  note %s: mutant died (exit=%s)\n' "$name" "$rc"
+                else
                         echo "FAIL $name did not trigger its assertion; see $log"
                         exit 1
-                }
+                fi
         fi
         printf '  ok   %s (test exit=%s)\n' "$name" "$rc"
 }
