@@ -88,6 +88,22 @@ static void timed_interrupt(object_t *o, object_timed_interrupt_t why)
         o->timed.stop_since_ns = 0;
 }
 
+/*
+ * A device change ends every claim the previous device made: a confirmed stop
+ * is a statement about *that* motor and encoder. Keeping it would let a fresh
+ * device, which has never produced a valid sample, inherit a proven
+ * "already stopped" fact.
+ */
+static void timed_invalidate_for_device(object_t *o)
+{
+        if (timed_active(o) || o->timed.state == OBJECT_TIMED_CONFIRMED_STOP) {
+                o->timed.state = OBJECT_TIMED_INTERRUPTED;
+                o->timed.interrupted_by = OBJECT_TIMED_E_DEVICE;
+                o->timed.stop_since_ns = 0;
+                o->timed.confirmed_stop_at_ns = 0;
+        }
+}
+
 /* 把一段内存清零，不依赖 libc（freestanding） */
 static void zero(void *p, u64 n)
 {
@@ -953,7 +969,7 @@ bool object_attach_device(wire_t w, const void *ops, void *ctx)
          * 只有 ops == 0 表示摘除。ctx 允许为 0：无状态设备是合法实现，
          * 把「没有上下文」当成「摘除设备」会让这类设备根本挂不上。
          */
-        timed_interrupt(o, OBJECT_TIMED_E_DEVICE);
+        timed_invalidate_for_device(o);
         reset_device_status(o);
         if (ops == 0) {
                 o->dev = 0;
@@ -971,7 +987,7 @@ void object_detach_device(wire_t w)
         object_t *o = find_by_wire(w);
         if (o == 0)
                 return;
-        timed_interrupt(o, OBJECT_TIMED_E_DEVICE);
+        timed_invalidate_for_device(o);
         reset_device_status(o);
         o->dev = 0;
         o->dev_ctx = 0;
@@ -1111,6 +1127,19 @@ static void object_step(object_t *o, u64 now_ns)
                         sampled_ok = o->dev->sample_at != 0 ?
                                 o->dev->sample_at(o->dev_ctx, now_ns, &sampled) :
                                 o->dev->sample(o->dev_ctx, &sampled);
+                        /*
+                         * A device reports its own pose, so its orientation must
+                         * pass the same check as object_set_state(): a
+                         * non-unit quaternion is not a rotation, and rotating a
+                         * vector with it silently scales that vector. Accepting
+                         * one would corrupt every child that resolves through
+                         * this frame. A bad pose is a failed sample: the old
+                         * measurement stays, and the success clock does not
+                         * advance.
+                         */
+                        if (sampled_ok &&
+                            !quaternion_is_rotation(sampled.orientation, 0))
+                                sampled_ok = false;
                         if (sampled_ok) {
                                 o->device_status.sample_valid = true;
                                 o->device_status.sample = OBJECT_SAMPLE_OK;

@@ -28,7 +28,12 @@ bool wheel_speed_to_counts(const wheel_params_t *p, motion_fixed_t v_mps,
         if (!wheel_params_valid(p) || counts_per_s == 0)
                 return false;
 
-        v = p->invert ? -v_mps : v_mps;
+        if (p->invert) {
+                if (fixed_neg_checked(v_mps, &v) != FIXED_OK)
+                        return false;
+        } else {
+                v = v_mps;
+        }
 
         /* ω_wheel = v / r —— checked 层没有除法，乘倒数。 */
         if (fixed_div_checked(v, p->radius, &omega_wheel) != FIXED_OK)
@@ -71,7 +76,12 @@ bool wheel_counts_to_speed(const wheel_params_t *p, motion_fixed_t counts_per_s,
         if (fixed_mul_checked(omega_wheel, p->radius, &v) != FIXED_OK)
                 return false;
 
-        *v_mps = p->invert ? -v : v;
+        if (p->invert) {
+                if (fixed_neg_checked(v, v_mps) != FIXED_OK)
+                        return false;
+        } else {
+                *v_mps = v;
+        }
         return true;
 }
 
@@ -149,7 +159,12 @@ static bool wheel_sample_at(void *ctx, u64 now_ns, object_state_t *out)
                 if (fixed_mul_checked(relative, travelled, &travelled) != FIXED_OK)
                         return false;
 
-                out->position[0] = wa->params.invert ? -travelled : travelled;
+                if (wa->params.invert) {
+                        if (fixed_neg_checked(travelled, &out->position[0]) != FIXED_OK)
+                                return false;
+                } else {
+                        out->position[0] = travelled;
+                }
         }
 
         /*

@@ -62,6 +62,17 @@ fixed_status_t fixed_mul2_checked(motion_fixed_t value,
         return fixed_add_checked(value, value, out);
 }
 
+fixed_status_t fixed_neg_checked(motion_fixed_t value, motion_fixed_t *out)
+{
+        if (out == 0)
+                return FIXED_E_INVAL;
+        if (value == INT64_MIN)
+                return FIXED_E_OVERFLOW;
+
+        *out = -value;
+        return FIXED_OK;
+}
+
 fixed_status_t fixed_mul_checked(motion_fixed_t a, motion_fixed_t b,
                                  motion_fixed_t *out)
 {
@@ -169,6 +180,24 @@ fixed_status_t fixed_atan2(motion_fixed_t y, motion_fixed_t x, motion_fixed_t *o
 
         if (out == 0)
                 return FIXED_E_INVAL;
+
+        /*
+         * atan2 is scale-invariant. Compute magnitudes without ever negating
+         * INT64_MIN, then shrink BOTH coordinates when either is too large
+         * for CORDIC's intermediate sums. Keeping them on one common scale
+         * preserves the angle while leaving ample headroom.
+         */
+        {
+                u64 ax = x < 0 ? (u64)(-(x + 1)) + 1u : (u64)x;
+                u64 ay = y < 0 ? (u64)(-(y + 1)) + 1u : (u64)y;
+
+                if (ax > (1ULL << 60) || ay > (1ULL << 60)) {
+                        ax >>= 2;
+                        ay >>= 2;
+                        x = x < 0 ? -(motion_fixed_t)ax : (motion_fixed_t)ax;
+                        y = y < 0 ? -(motion_fixed_t)ay : (motion_fixed_t)ay;
+                }
+        }
 
         if (x == 0) {
                 if (y == 0)

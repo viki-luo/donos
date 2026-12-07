@@ -19,7 +19,14 @@ bool joint_speed_to_counts(const joint_params_t *p, motion_fixed_t omega_rad_s,
         if (!joint_params_valid(p) || counts_per_s == 0)
                 return false;
 
-        motion_fixed_t omega = p->invert ? -omega_rad_s : omega_rad_s;
+        motion_fixed_t omega;
+
+        if (p->invert) {
+                if (fixed_neg_checked(omega_rad_s, &omega) != FIXED_OK)
+                        return false;
+        } else {
+                omega = omega_rad_s;
+        }
 
         return fixed_mul_checked(omega, p->counts_per_rad, counts_per_s) == FIXED_OK;
 }
@@ -39,7 +46,12 @@ bool joint_counts_to_angle(const joint_params_t *p, motion_fixed_t counts,
         if (fixed_div_checked(relative, p->counts_per_rad, &angle) != FIXED_OK)
                 return false;
 
-        *angle_rad = p->invert ? -angle : angle;
+        if (p->invert) {
+                if (fixed_neg_checked(angle, angle_rad) != FIXED_OK)
+                        return false;
+        } else {
+                *angle_rad = angle;
+        }
         return true;
 }
 
@@ -115,7 +127,12 @@ static bool joint_sample_at(void *ctx, u64 now_ns, object_state_t *out)
             fixed_div_checked(counts_per_s, ja->params.counts_per_rad, &omega) != FIXED_OK ||
             (ja->params.invert && omega == INT64_MIN))
                 return false;
-        out->angular[2] = ja->params.invert ? -omega : omega;
+        if (ja->params.invert) {
+                if (fixed_neg_checked(omega, &out->angular[2]) != FIXED_OK)
+                        return false;
+        } else {
+                out->angular[2] = omega;
+        }
         ja->last_counts = counts;
         ja->last_sample_ns = now_ns;
         return true;

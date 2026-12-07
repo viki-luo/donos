@@ -173,6 +173,8 @@ The security verdict must therefore be phrased as:
 
 ### Not yet demonstrated
 
+- **The device contract on real hardware**: driver refusal, encoder loss, broken frames, stall, hot-plug and timed stop require bench records per [hardware-bench.en.md](hardware-bench.en.md). All current conclusions hold only for host simulation.
+- **Execution-time limits for synchronous callbacks**: a driver callback may never return, and the current execution model cannot abort it; adding a timeout counter without changing the model would pretend to be safe.
 - Resource stability during long-duration continuous operation.
 - Recovery from power loss, device flapping, bus errors, and interrupt storms.
 - SMP or multi-hart concurrency safety.

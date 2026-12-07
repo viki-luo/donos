@@ -48,8 +48,8 @@ sed '/if (!sampled_ok ||/,/o->timed.rule.max_sample_age_ns)) {/c\
         if (false) {' "$WORK/original.c" > "$WORK/base/object.c"
 run_case stale-feedback-stop 'a failed sample resets the quiet hold'
 
-grep -Fq 'timed_interrupt(o, OBJECT_TIMED_E_DEVICE);' "$WORK/original.c"
-sed '/timed_interrupt(o, OBJECT_TIMED_E_DEVICE);/d' \
+grep -Fq 'if (timed_active(o) || o->timed.state == OBJECT_TIMED_CONFIRMED_STOP)' "$WORK/original.c"
+sed 's/if (timed_active(o) || o->timed.state == OBJECT_TIMED_CONFIRMED_STOP)/if (0)/' \
         "$WORK/original.c" > "$WORK/base/object.c"
 run_case inherited-device-task 'replacing the device interrupts the active task'
 

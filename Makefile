@@ -354,6 +354,7 @@ clean:
 .PHONY: check-symbols check-docs check-release check-all check-purity \
         check-single-core check-spdx check-size check-slim check-drivers \
         check-brain-variants bench-latency fuzz check-timed-motion check-bench-log \
+        check-audit-fixes \
         host-test sanitize
 check-symbols:
 	@set -e; \
@@ -440,6 +441,17 @@ $(SOAK_TEST): tests/host/test_soak.c base/base.c base/fixed.c base/quat.c \
               base/object.c base/include/object.h base/include/motion_device.h
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) tests/host/test_soak.c -o $@
+
+# 审查修复回归：非法姿态、INT64_MIN 溢出、设备更换后旧停止确认。
+AUDIT_TEST := build/host/test_audit.exe
+
+$(AUDIT_TEST): tests/host/test_audit.c base/base.c base/fixed.c base/quat.c \
+               base/object.c drivers/motion/wheel_adapter.c \
+               drivers/motion/joint_adapter.c base/include/object.h \
+               base/include/fixed.h base/include/motion_device.h \
+               drivers/include/wheel_adapter.h drivers/include/joint_adapter.h
+	@mkdir -p build/host
+	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include tests/host/test_audit.c -o $@
 
 $(TIMED_TEST): tests/host/test_timed.c base/base.c base/fixed.c base/quat.c \
                base/object.c base/include/object.h base/include/motion_device.h
@@ -587,7 +599,7 @@ fuzz: $(FUZZ_TEST)
 check-bench-log:
 	@$(PYTHON) tools/bench_log.py --self-test
 
-host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(TIMED_TEST) $(SOAK_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST) check-bench-log
+host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST) $(TIMED_TEST) $(SOAK_TEST) $(AUDIT_TEST) $(WHEEL_TEST) $(JOINT_TEST) $(MO_CONF) $(ADAPTER_CONF) $(SINCOS_TEST) $(CONTROL_TEST) $(HANDOVER_TEST) $(GAIT_TEST) $(FOOT_TEST) $(TRACK_TEST) $(FORMBLIND_PROBE) $(QUAD_TEST) check-bench-log
 	@$(HOST_TEST)
 	@$(WIRE_TEST)
 	@$(MONITOR_TEST)
@@ -595,6 +607,7 @@ host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST)
 	@$(DEVICE_TEST)
 	@$(TIMED_TEST)
 	@$(SOAK_TEST)
+	@$(AUDIT_TEST)
 	@$(WHEEL_TEST)
 	@$(JOINT_TEST)
 	@$(MO_CONF)
@@ -613,92 +626,102 @@ host-test: $(HOST_TEST) $(WIRE_TEST) $(MONITOR_TEST) $(QUAT_TEST) $(DEVICE_TEST)
 sanitize:
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_fixed.c base/fixed.c \
 		-o build/host/test_fixed_ubsan.exe
 	@build/host/test_fixed_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_wire.c \
 		-o build/host/test_wire_ubsan.exe
 	@build/host/test_wire_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_monitor.c base/quat.c \
 		-o build/host/test_monitor_ubsan.exe
 	@build/host/test_monitor_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_quat.c \
 		-o build/host/test_quat_ubsan.exe -lm
 	@build/host/test_quat_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_device.c \
 		-o build/host/test_device_ubsan.exe
 	@build/host/test_device_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_timed.c \
 		-o build/host/test_timed_ubsan.exe
 	@build/host/test_timed_ubsan.exe
+	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
+		-fsanitize-trap=undefined \
+		tests/host/test_soak.c \
+		-o build/host/test_soak_ubsan.exe
+	@build/host/test_soak_ubsan.exe
+	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include -fsanitize=undefined \
+		-fsanitize-trap=undefined \
+		tests/host/test_audit.c \
+		-o build/host/test_audit_ubsan.exe
+	@build/host/test_audit_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -Idrivers/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_wheel.c \
 		-o build/host/test_wheel_ubsan.exe
 	@build/host/test_wheel_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Imonitor/include -Idrivers/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_joint.c \
 		-o build/host/test_joint_ubsan.exe
 	@build/host/test_joint_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Idrivers/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/conformance_mo.c \
 		-o build/host/conformance_mo_ubsan.exe
 	@build/host/conformance_mo_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_sincos.c \
 		-o build/host/test_sincos_ubsan.exe
 	@build/host/test_sincos_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_control.c \
 		-o build/host/test_control_ubsan.exe
 	@build/host/test_control_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_handover.c \
 		-o build/host/test_handover_ubsan.exe
 	@build/host/test_handover_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_gait.c \
 		-o build/host/test_gait_ubsan.exe
 	@build/host/test_gait_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_foot.c \
 		-o build/host/test_foot_ubsan.exe
 	@build/host/test_foot_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_track.c \
 		-o build/host/test_track_ubsan.exe
 	@build/host/test_track_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/probe_formblind.c \
 		-o build/host/probe_formblind_ubsan.exe
 	@build/host/probe_formblind_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -Ibrain/include -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/test_quad.c \
 		-o build/host/test_quad_ubsan.exe
 	@build/host/test_quad_ubsan.exe
 	$(HOST_CC) $(HOST_CFLAGS) -fsanitize=undefined \
-		-fsanitize-undefined-trap-on-error \
+		-fsanitize-trap=undefined \
 		tests/host/fuzz_base.c base/quat.c \
 		-o build/host/fuzz_base_ubsan.exe
 	@build/host/fuzz_base_ubsan.exe 50000
@@ -866,6 +889,11 @@ check-drivers:
 check-timed-motion:
 	@bash tools/falsify-timed-motion.sh
 
+# 审查修复的回归必须能分别拒绝每一种被修复的缺陷实现。
+# PowerShell 版：不需要 MSYS2 bash，也不依赖 UBSan runtime。
+check-audit-fixes:
+	@bash tools/falsify-audit-fixes.sh
+
 check-all: check bench-latency check-size check-slim check-brain-variants check-drivers \
-           host-test fuzz sanitize check-release check-timed-motion
+           host-test fuzz sanitize check-release check-timed-motion check-audit-fixes
 	@echo "=== 全部门禁通过 / all gates passed ==="

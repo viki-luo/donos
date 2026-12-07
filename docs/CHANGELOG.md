@@ -10,8 +10,21 @@
 
 ## [Unreleased] / 未发布
 
+### Fixed / 修复
+
+- **设备上报的非单位四元数会污染参照链解算**：`sample()` 的路径此前直接复制设备姿态，未走与 `object_set_state()` 相同的单位四元数校验，于是 `rotate3()` 拿一个被放大的姿态去旋转速度，子物件的世界速度无声地错掉（实测一个非单位姿态让子物件速度由 −1 变成 −7）。现在失败的姿态使**整次采样**失败：保留上一份实测与最后成功时间，错误姿态不会进入物件状态。`tools/falsify-audit-fixes.sh` 注入“跳过姿态校验”的变异体，断言回归测试变红
+  / **a device-reported non-unit quaternion corrupted frame resolution**: the `sample()` path copied the device orientation without the unit-quaternion check used by `object_set_state()`, so `rotate3()` rotated velocities with an amplified pose and a child's world velocity silently changed (a bad pose turned −1 into −7). A rejected pose now fails the **whole sample**: the previous measurement and its success time are preserved and the bad pose never enters object state. `tools/falsify-audit-fixes.sh` injects a pose-unchecked mutant and requires the regression to turn red
+- **`fixed_atan2()` 在 `INT64_MIN` 上有符号溢出**：`x < 0` 分支直接计算 `-x`，而 `-INT64_MIN` 不可表示。现在归一到可表示范围后才继续；实测 `atan2(0, INT64_MIN)` 落在 −π，残差 75571（约 1.7e‑5 rad，符合 Q32.32 精度）。同理列入回归
+  / **signed overflow in `fixed_atan2()` at `INT64_MIN`**: the `x < 0` branch negated directly, and `-INT64_MIN` is not representable. The boundary is normalised first; `atan2(0, INT64_MIN)` now returns −π with a residual of 75571 (about 1.7e-5 rad). Covered by the same regression
+- **反向安装的适配器在 `INT64_MIN` 上直接取负**：`invert` 分支在进入 checked 算术层之前就 `-value`，绕过了所有保护。新增 `fixed_neg_checked()`，车轮与关节的全部反向点都改为拒绝而不是取负；被拒的换算同时保证不留下 wrapped 输出
+  / **inverted adapters negated `INT64_MIN` directly**: the `invert` branches negated before the checked layer, bypassing every guard. A new `fixed_neg_checked()` refuses instead of negating at every point, and a refused conversion leaves no wrapped output
+- **更换设备后仍保留旧设备的“反馈确认停止”**：`timed_active()` 不含 `CONFIRMED_STOP`，于是设备替换不会中断一次已完成的停止确认。实测新设备尚未产生任何有效采样时，状态仍显示旧电机证明的已停止。现在设备挂接/替换/摘除都会同时清空停止确认，新设备不再继承旧设备的物理结论
+  / **a confirmed stop survived a device change**: `timed_active()` excluded `CONFIRMED_STOP`, so a device replacement did not interrupt a finished stop confirmation. The new device — which had never produced a valid sample — inherited the previous motor's proof of rest. Attaching/replacing/detaching a device now clears the stop confirmation, so no physical conclusion is inherited
+
 ### Added / 新增
 
+- **审查回归与变异验证**：`tests/host/test_audit.c` 固定以上四项行为（非法姿态被拒、`atan2` 边界、反向适配器边界、设备更换失效停止确认），并断言被拒换算不输出 wrapped 值；`tools/falsify-audit-fixes.sh`（`make check-audit-fixes`）逐个把实现改回缺陷形态，证明每项断言都能拒绝对应缺陷
+  / **audit regression and falsification**: `tests/host/test_audit.c` pins the four behaviours (pose rejection, `atan2` boundary, inverted-adapter boundary, stop invalidation on device change) and asserts refused conversions emit no wrapped output; `tools/falsify-audit-fixes.sh` (`make check-audit-fixes`) restores each defect in turn and requires the matching assertion to fail
 - **宿主长程浸泡与真实台架协议**：`tests/host/test_soak.c` 在单调时间轴上执行 200,000 次命令切换和 4,000 次热插拔，检查序号不回绕、成功采样时间不倒退、任务不跨命令继承、离开句柄不复活，并纳入 `make host-test`。新增中英文 `docs/hardware-bench.md`，给出日志字段、六类硬件场景、停止延迟和耐久性验收流程；这些是可执行协议，不是已完成的真机证据
   / **host-scale soak and real-bench protocol**: `tests/host/test_soak.c` performs 200,000 command switches and 4,000 hot-plug cycles on a monotonic timeline, checking sequence non-wrap, non-regressing sample success time, no timed-task inheritance across commands and no departed-handle resurrection; it is part of `make host-test`. Bilingual `docs/hardware-bench.md` documents log fields, six hardware scenarios, stopping-latency and endurance procedures; this is an executable protocol, not evidence of completed hardware acceptance
 - **定时运动（D-01，物件侧已实现）**：`object_timed_start/status/cancel` 绑定当前已受理命令，首次驱动接受即起算截止时间；到期改写为零速度并分别记录「到期 / 零速已请求 / 驱动已接受 / 反馈确认停止」。期限溢出在任何非零下发前中断任务（新回执 `BLOCKED_TIMED`）；新命令、设备更换、断链和缺少写回调都会中断旧任务，绝不交给新命令或新设备。「反馈确认停止」要求驱动已接受零速、且独立反馈按大脑给定阈值持续新鲜保持；反馈中断重置保持计时。`make check-timed-motion` 用 `tools/falsify-timed-motion.sh` 的八种变异体证明回归能抓到每种违约；`tools/bench_log.py`（`make check-bench-log`）校验真实 JSONL 台架日志的时序、回执与停止确认结构，但只做结构校验——物理停止延迟仍需真实台架，软件门禁通过不表示真机可无人值守运行

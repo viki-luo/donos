@@ -26,6 +26,17 @@ fixed_status_t fixed_mul_checked(motion_fixed_t a, motion_fixed_t b,
                                  motion_fixed_t *out);
 
 /*
+ * Negation that refuses INT64_MIN.
+ *
+ * -INT64_MIN is not representable and the C standard leaves the resulting
+ * overflow undefined; a compiler may fold it, trap it, or emit a wrong
+ * constant. Every "invert this direction" conversion in the adapters routes
+ * through here so the boundary is refused instead of wrapped.
+ */
+fixed_status_t fixed_neg_checked(motion_fixed_t value,
+                                motion_fixed_t *out);
+
+/*
  * Q32.32 除法：out = a / b，带溢出检查。
  *
  * 为什么不用 (a << 32) / b：a 稍大就会溢出 int64，而改用 __int128
