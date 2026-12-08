@@ -21,6 +21,10 @@ mandatory; see [docs/CONTRIBUTING.md](CONTRIBUTING.md).*
 | 看安全、可靠性、性能实测 | [assessment.md](assessment.md) | [assessment.en.md](assessment.en.md) |
 | 理解设备回执、反馈与定时运动 | [device-feedback.md](device-feedback.md) | [device-feedback.en.md](device-feedback.en.md) |
 | 执行真实硬件台架验收 | [hardware-bench.md](hardware-bench.md) | [hardware-bench.en.md](hardware-bench.en.md) |
+| 理解微内核边界 | [kernel-architecture.md](kernel-architecture.md) | [kernel-architecture.en.md](kernel-architecture.en.md) |
+| 查阅系统调用 ABI | [syscall-abi.md](syscall-abi.md) | [syscall-abi.en.md](syscall-abi.en.md) |
+| 查阅故障与证据矩阵 | [fault-matrix.md](fault-matrix.md) | [fault-matrix.en.md](fault-matrix.en.md) |
+| 查看微内核迭代基线 | [kernel-baseline.md](kernel-baseline.md) | [kernel-baseline.en.md](kernel-baseline.en.md) |
 | 参与贡献 | [CONTRIBUTING.md](CONTRIBUTING.md) | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 看改了什么 | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | 报告安全问题 | [../SECURITY.md](../SECURITY.md) | [../SECURITY.md](../SECURITY.md) |

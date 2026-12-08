@@ -354,7 +354,7 @@ clean:
 .PHONY: check-symbols check-docs check-release check-all check-purity \
         check-single-core check-spdx check-size check-slim check-drivers \
         check-brain-variants bench-latency fuzz check-timed-motion check-bench-log \
-        check-audit-fixes \
+        check-audit-fixes check-kernel-boundary kernel-size \
         host-test sanitize
 check-symbols:
 	@set -e; \
@@ -371,7 +371,8 @@ check-symbols:
 # 文档门禁：中英文必须成对存在，且不得残留发布占位符
 check-docs:
 	@set -e; \
-	for pair in design conformance assessment boot device-feedback hardware-bench; do \
+	for pair in design conformance assessment boot device-feedback hardware-bench \
+		kernel-architecture syscall-abi fault-matrix kernel-baseline; do \
 		test -f docs/$$pair.md || { echo "缺少 docs/$$pair.md"; exit 1; }; \
 		test -f docs/$$pair.en.md || { echo "缺少 docs/$$pair.en.md"; exit 1; }; \
 	done; \
@@ -396,6 +397,17 @@ check-purity:
 		echo "base/base.c 出现了非运动控制的名字（基座不应理解世界）"; exit 1; \
 	fi; \
 	echo "  ok   base/base.c 只提到接线与原语"
+
+# 微内核机制与运动基座的依赖边界：禁止 kernel 头文件、进程/IPC 类型和
+# 系统调用表面进入 base。变异脚本逐项证明每种违规都会被拒绝。
+check-kernel-boundary:
+	@bash tools/check-kernel-boundary.sh
+	@bash tools/falsify-kernel-boundary.sh
+
+# 基线测量：分别报告运动基座、微内核机制、用户服务与发布镜像，避免
+# 用剥离必要 OS 机制的方式维持一个看似很小的数字。
+kernel-size:
+	@bash tools/kernel-size.sh
 
 HOST_CC     ?= clang
 PYTHON      ?= python3
@@ -864,7 +876,7 @@ check-single-core:
 	done; \
 	echo "  ok   单核、不可重入：无并发原语，中断不跑运动环，模型已声明"
 
-check-release: check-symbols check-docs check-purity check-single-core check-spdx
+check-release: check-symbols check-docs check-purity check-single-core check-spdx check-kernel-boundary
 	@echo "=== 发布前门禁通过 / release gate passed ==="
 
 # 驱动选项门禁：默认镜像不得带车轮/关节驱动符号；显式 DRIVERS=wheel/joint
