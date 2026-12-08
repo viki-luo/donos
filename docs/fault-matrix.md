@@ -9,7 +9,8 @@
 | 测试 ID | 场景 | 必须观察 | 禁止结论 | 最低证据 |
 |---|---|---|---|---|
 | FM-BRAIN-EXIT-01 | 大脑命令物件运动后异常退出 | 未来 IPC 权限被撤销，物件继续既定命令 | 大脑退出等于物件停止 | E1+E2 |
-| FM-BRAIN-REVOKE-01 | 撤销只读大脑的 `APPLY` 能力 | 后续运动命令返回 `E_PERMISSION`，读取仍可用 | 有效接线等于通用权限 | E1+E2 |
+| FM-BRAIN-READONLY-01 | 仅有READ的主体提交运动 | 返回E_PERMISSION，读取仍可用 | 只读等于可写 | E1+E2 |
+| FM-BRAIN-REVOKE-01 | 撤销原本拥有的 `APPLY` 能力 | 后续运动命令返回 `E_PERMISSION`，读取仍可用 | 有效接线等于通用权限 | E1+E2 |
 | FM-BRAIN-REPLACEMENT-01 | 新大脑接管正在运动的物件 | 新大脑读取现场，首拍只排期，不重复积分 | 从旧大脑迁移状态 | E1+E2 |
 | FM-BRAIN-INSTALL-FAIL-01 | 新控制器参数或参照系无效 | 安装失败，旧控制器和物件现场保留 | 失败安装可以卸掉旧控制器 | E1+E2 |
 | FM-BRAIN-CRASH-01 | 用户大脑访问非法地址 | 用户上下文受控退出，内核和其他物件继续运行 | 用户错误可破坏内核 | E1+E2 |
@@ -61,6 +62,33 @@
 
 变异体崩溃、段错误或断言失败都可作为“缺陷被拒绝”的证据，但正常实现必须完整通过。不得删除失败断言后宣称通过。
 
-## 6. 真实硬件补充
+## 6. 当前实现状态与证据映射（截至本提交）
+
+标记为“已有验证”的单元均可由 `make check-all` 重跑；“待实现”不得引用为已通过。
+
+| 测试 ID | 状态 | 证据 |
+|---|---|---|
+| FM-DRIVER-REFUSE-01 | 已有验证 | tests/host/test_device.c::device refuse；E1+E2 |
+| FM-DRIVER-TIMEOUT-01 | 待实现 | 需驱动请求/回复模型与 TIMEOUT 回执 |
+| FM-DRIVER-LATE-REPLY-01 | 待实现 | 依赖请求序号/世代丢弃逻辑 |
+| FM-DRIVER-RESTART-01 | 部分验证（换绑失效己覆盖：tests/host/test_audit.c::stop-confirmation；重启基线重建待实现） | E1+E2 |
+| FM-ENCODER-LOSS-01 | 已有验证 | tests/host/test_device.c / test_wheel.c；E1+E2 |
+| FM-POSE-INVALID-01 | 已有验证 | tests/host/test_audit.c::pose；E1+E2 |
+| FM-FRAME-BROKEN-01 | 已有验证 | tests/host/test_device.c（断链抑制下发）；E1+E2 |
+| FM-FRAME-CYCLE-01 | 已有验证 | tests/host/test_chains.c / base/verify（成环拒绝）；E1+E2 |
+| FM-COMMAND-WINDOW-01 | 已有验证 | base/verify 自检：受理窗口语义；E1 |
+| FM-TIMED-ZERO-REFUSED-01 | 已有验证 | tests/host/test_timed.c + tools/falsify-timed-motion.sh；E1+E2 |
+| FM-TIMED-FEEDBACK-LOSS-01 | 已有验证 | tests/host/test_timed.c + falsify；E1+E2 |
+| FM-TIMED-REPLACEMENT-01 | 已有验证 | tests/host/test_timed.c + tests/host/test_audit.c；E1+E2 |
+| FM-BRAIN-REPLACEMENT-01 | 已有验证（宿主） | tests/host/test_handover.c + tools/falsify-p1-handover.sh；E1+E2 |
+| FM-BRAIN-INSTALL-FAIL-01 | 已有验证（宿主） | tests/host/test_handover.c；E1+E2 |
+| FM-BRAIN-EXIT-01 / FM-BRAIN-READONLY-01 / FM-BRAIN-REVOKE-01 / FM-BRAIN-CRASH-01 | 待实现 | 需要内核上下文、能力与用户态 |
+| FM-IPC-FULL-01 / FM-IPC-POINTER-01 | 待实现 | 需要端点队列与受控 copy-in/out |
+| FM-CONTEXT-RECYCLE-01 / FM-ADDRESS-SPACE-01 / FM-RESOURCE-LEAK-01 | 待实现 | 需要上下文、地址空间与资源回收 |
+| FM-TIME-WRAP-01 | 部分验证（测试覆盖部分回绕路径） | tests/host/test_timed.c；完整回绕需 PR-02 定时器实现 |
+
+ABI 结构与纯校验有自动化证据（`make check-abi`）；用户缓冲区隔离、权限与隔离属于运行时验收，须 PR-02 后在 QEMU 中证明。
+
+## 7. 真实硬件补充
 
 上述机制测试仍不能证明物理行为。真实台架必须另外覆盖正常运动、堵转、驱动拒绝、编码器掉线、断链、热插拔、定时停止、脑退出恢复、长时运行和停止延迟，记录硬件、固件提交、接线、参数与原始日志。未执行的台架项目保持未测状态。

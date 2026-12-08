@@ -1,119 +1,94 @@
-# DONos 系统调用 ABI v1
+# DONos 系统调用 ABI v1（未发布修订）
 
-本文冻结第一版用户态 ABI。它是后续实现的契约，**不表示这些系统调用已经在内核中实现**。ABI 不使用文件描述符、路径或 `ioctl`。
+权威布局为 `include/donos/abi_v1.h`。v1 尚未发布，因此本次可修正草案而不提升版本。本文不宣称系统调用入口、权限、IPC 队列或用户态已实现。ABI 不采用路径或文件描述符。
 
-## 1. 调用约定
+## 1. 入口与寄存器
 
-| 项 | x86_64 | riscv64 |
+| 项目 | x86_64 | riscv64 |
 |---|---|---|
-| 指令 | `int 0x80` | `ecall` |
-| 调用号 | `RAX` | `a7` |
-| 参数 1–6 | `RDI, RSI, RDX, RCX, R8, R9` | `a0–a5` |
-| 返回值 | `RAX`，有符号 64 位 | `a0`，有符号 64 位 |
-| 返回地址 | `iretq` 返回用户 RIP | `sret` 返回 `sepc` |
+| 指令 / 调用号 | `int 0x80` / RAX | `ecall` / a7 |
+| 参数 1–6 | RDI, RSI, RDX, RCX, R8, R9 | a0–a5 |
+| 有符号 i64 返回 | RAX | a0 |
+| 保留寄存器 | 除 RAX 外全部通用寄存器，含 RSP | 除 a0 外全部通用寄存器，含 SP、a7 |
+| 返回 | iretq 到中断后的 RIP | sepc 增加 4 后 sret，不能重复 ecall |
 
-参数是 64 位无符号位模式；返回值是非负成功值或负错误码。内核必须保存 ABI 声明为非易失的寄存器。除约定寄存器外，不得把用户寄存器内容当内核指针使用。
+x86 参数4为 RCX，而不是 syscall 指令约定的 R10。用户入口栈16字节对齐；x86 用户代码禁用 red zone，riscv 用户 SP 保持16字节对齐。内核使用独立栈，不能沿用不可信用户栈。浮点和向量首版不支持，用户编译禁止生成相关指令，违反时受控终止该上下文；后续实现必须防止寄存器泄漏。
 
-x86_64 选择 `int 0x80` 是因为现有 IDT/iretq 路径可复用，参数 4 使用 `RCX`，不是 `syscall` 指令的 `R10`。未来更换入口必须提升 ABI 版本，不能悄悄改变寄存器含义。
+返回时内核验证 CS/SS、用户地址与特权状态，保留正常用户标志，禁止通过 RFLAGS 的 IOPL/NT 或 sstatus 的 SPP/SUM 等获得更高权限；内核不可照抄用户提交的特权位。异常与参数校验不能破坏保留寄存器。以上运行时行为待后续 QEMU 测试。
 
-## 2. 通用规则
+## 2. 调用表
 
-- 所有结构体的前两个字段都是 `u32 abi_version` 和 `u32 size_bytes`；v1 中 `abi_version=1`。
-- 结构体大小以字节计，保留字段必须为 0，非零保留字段返回 `DONOS_E_INVAL`。
-- 所有输入输出指针均为用户虚拟地址。内核先验证用户范围、长度、对齐和可访问性，再复制；不得直接解引用用户指针。
-- 写回结构体时，只有整个操作成功才提交；失败不得留下半份更新。
-- 事件和消息不包含内核指针。句柄、上下文、端点和地址空间均有世代号，旧句柄不得复活。
-- `sys_time_read` 返回单调纳秒值。超过有符号 64 位可表示范围时返回 `DONOS_E_OVERFLOW`，不得回绕成负时间。
-- 不接受未来事件；`duration_ns=0`、受理端点回绕或已过期均按错误处理。窗口之后不会自动撤销已接受运动。
-- 退出执行上下文只撤销未来命令权限，不撤销物件已接受运动。
+未使用参数寄存器必须为0。成功返回非负，失败为负错误码。
 
-## 3. 调用号与参数
+| 号 | 名称 | 参数 | 成功 |
+|---:|---|---|---|
+| 1 | sys_motion_apply | input_ptr, input_size | 0 |
+| 2 | sys_object_read | wire, output_ptr, output_size | 0 |
+| 3 | sys_endpoint_create | capacity, flags | endpoint（1..INT64_MAX） |
+| 4 | sys_endpoint_send | endpoint, input_ptr, input_size | 0 |
+| 5 | sys_endpoint_wait | endpoint, output_ptr, output_size, timeout_ns | 0 |
+| 6 | sys_yield | 无 | 0 |
+| 7 | sys_exit | status | 不返回 |
+| 8 | sys_time_read | 无 | 单调纳秒（<=INT64_MAX） |
 
-| 名称 | 编号 | 参数 | 成功返回 |
-|---|---:|---|---|
-| `sys_motion_apply` | 1 | `event_user_ptr` | 0 |
-| `sys_object_read` | 2 | `wire, output_user_ptr` | 0 |
-| `sys_endpoint_create` | 3 | `queue_capacity, flags` | 端点句柄 |
-| `sys_endpoint_send` | 4 | `endpoint, message_user_ptr, message_size` | 0 |
-| `sys_endpoint_wait` | 5 | `endpoint, message_user_ptr, timeout_ns` | 0 |
-| `sys_yield` | 6 | 无 | 0 |
-| `sys_exit` | 7 | `status` | 不返回 |
-| `sys_time_read` | 8 | 无 | 当前纳秒值 |
+capacity=1..64，create flags=0。未知调用返回 E_NOSYS。time_read 超出有符号返回范围时返回 E_OVERFLOW，不返回负时间。端点句柄的编码和分配必须限制到 INT64_MAX；0无效，世代耗尽退休，不复用旧身份。物件 wire 使用完整u64值，与端点句柄不同。
 
-未知调用号返回 `DONOS_E_NOSYS`。
+## 3. 数据布局
 
-`sys_endpoint_create` 的容量范围为 1–64，`flags` 必须为 0。`sys_endpoint_wait` 在队列无消息且尚未到期时等待；`timeout_ns=0` 只尝试一次并返回 `DONOS_E_AGAIN`，端点失效返回 `DONOS_E_DEAD`，到期返回 `DONOS_E_TIMEOUT`。
+只支持64位小端目标，固定宽度整数，结构自然对齐8字节；不使用跨边界指针、long、bool或编译器枚举。输入、输出大小精确匹配，不接受过短/过长结构。头部均为 `u32 abi_version=1, u32 size_bytes`。
 
-`sys_endpoint_send` 队满返回 `DONOS_E_AGAIN`，不得覆盖旧消息，也不得因此推进物件命令序号。发送和返回错误不能同时被记成物件已受理。
-
-## 4. 运动事件 v1（96 字节）
+### 运动事件 donos_motion_v1：96字节
 
 | 偏移 | 类型 | 字段 |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 96` |
-| 8 | `u64` | `wire` |
-| 16 | `u64` | `frame`，0 表示世界系 |
-| 24 | `u64` | `issued_at_ns` |
-| 32 | `u64` | `duration_ns`，受理窗口 |
-| 40 | `u32` | `dof`，1–6 |
-| 44 | `u32` | `reserved0 = 0` |
-| 48 | `i64[6]` | `motion_q`，Q32.32 |
+| 0,4 | u32,u32 | abi_version, size_bytes=96 |
+| 8,16 | u64,u64 | wire, frame（0世界） |
+| 24,32 | u64,u64 | issued_at_ns, duration_ns（受理窗口） |
+| 40,44 | u32,u32 | dof（1..6）, reserved0=0 |
+| 48 | i64[6] | motion_q（前三轴m/s，后三轴rad/s，Q32.32） |
 
-`motion_q[0..2]` 为线速度 m/s，`motion_q[3..5]` 为角速度 rad/s。`dof` 之后的位置必须为 0。`frame` 为非零时必须同时满足接线有效和调用者具备相应权限。
+dof之后分量为0。未来事件、零窗口为E_INVAL，端点加法溢出E_OVERFLOW，超过含端点窗口E_DEADLINE。所有合法i64位模式允许进入结构层，设备能力和数值换算层仍可拒绝；不在 ABI 里钳制。受理后窗口结束不撤销既定运动。
 
-## 5. 物件读取结果 v1（128 字节）
+### 物件快照 donos_object_v1：136字节
 
 | 偏移 | 类型 | 字段 |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 128` |
-| 8 | `i64[3]` | `position_q`，米 |
-| 32 | `i64[4]` | `orientation_q`，单位四元数 `{w,x,y,z}`；全零表示未申报 |
-| 64 | `i64[3]` | `linear_q`，m/s |
-| 88 | `i64[3]` | `angular_q`，rad/s |
-| 112 | `u64` | `sample_success_at_ns` |
-| 120 | `u32` | `sample_status` |
-| 124 | `u32` | `flags` |
+| 0,4 | u32,u32 | abi_version, size_bytes=136 |
+| 8 | i64[3] | position_q（米） |
+| 32 | i64[4] | orientation_q（单位四元数w,x,y,z；全零未申报） |
+| 64,88 | i64[3],i64[3] | linear_q, angular_q |
+| 112,120 | u64,u64 | sample_success_at_ns, observed_at_ns |
+| 128,132 | u32,u32 | sample_status, flags |
 
-`sample_status`：`0=UNTRIED`、`1=OK`、`2=FAILED`、`3=NO_CALLBACK`。
+sample_status：0 UNTRIED、1 OK、2 FAILED、3 NO_CALLBACK。flags：bit0 SAMPLE_VALID、bit1 DEVICE_ATTACHED，其他0。**没有 FEEDBACK_FRESH 标志**。物件报告事实，大脑自行判断：当前设备有效、有成功样本、最近一次尝试OK、observed>=success且年龄不超过自己的阈值。SAMPLE_VALID不等于当前新鲜。没有成功样本时success=0且valid=0，不能仅由时间0判定有效性。
 
-`flags`：`bit0=SAMPLE_VALID`，`bit1=FEEDBACK_FRESH`，`bit2=DEVICE_ATTACHED`，其余位必须为 0。调用者不得把历史值和 `SAMPLE_VALID` 理解为当前新鲜反馈；新鲜度由最新成功采样、最新尝试结果和调用者允许的年龄共同决定。
-
-## 6. IPC 消息 v1（128 字节）
+### IPC donos_message_v1：144字节
 
 | 偏移 | 类型 | 字段 |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 128` |
-| 8 | `u64` | `sequence` |
-| 16 | `u64` | `source` |
-| 24 | `u64` | `destination` |
-| 32 | `u64` | `issued_at_ns` |
-| 40 | `u32` | `kind`，v1 必须为 0 |
-| 44 | `u32` | `flags = 0` |
-| 48 | `u64[10]` | `payload` |
+| 0,4 | u32,u32 | abi_version, size_bytes=144 |
+| 8,16,24,32 | u64各 | sequence, source, destination, issued_at_ns |
+| 40,44 | u32,u32 | kind, flags=0 |
+| 48 | u64[12] | payload（96字节） |
 
-`sequence` 由发送端点分配，接收方不得伪造已受理序号。`source` 由内核填写，用户提供的值不被信任。`payload` 是 opaque 数据，运动事件使用其自己的 v1 结构；不得通过 payload 传内核地址。
+kind=0 opaque、1 motion；其他拒绝。发送时source/sequence必须0，destination必须等于endpoint参数，内核在成功入队时填写可信来源和队列序号；序号从1开始，溢出拒绝，不推进。opaque为完整96字节；motion以96字节运动结构编码，接收服务另行检查结构及受理窗口。使用memcpy到独立结构，不通过不兼容类型指针强转解码。
 
-## 7. 错误码
+IPC发送成功只表示入队，不表示物件接受运动。sys_motion_apply 是唯一面向用户的直接运动入口；通用IPC不会自动绕过能力检查调用base_apply，接收服务需要独立授权。物件命令序号与IPC序号完全分离。payload无内核指针语义，内核不得把任意整数当内核地址解引用。
 
-| 名称 | 值 | 含义 |
-|---|---:|---|
-| `DONOS_E_INVAL` | −1 | 结构、版本、参数或指针非法 |
-| `DONOS_E_NO_WIRE` | −2 | 接线不存在或世代不符 |
-| `DONOS_E_NO_FRAME` | −3 | 参照系不存在或不可用 |
-| `DONOS_E_PERMISSION` | −4 | 权限不足或能力已撤销 |
-| `DONOS_E_AGAIN` | −5 | 队列满/空，非阻塞操作暂不能完成 |
-| `DONOS_E_TIMEOUT` | −6 | 等待到期或驱动回复超时 |
-| `DONOS_E_OVERFLOW` | −7 | 时间、序号或数值运算溢出 |
-| `DONOS_E_DEAD` | −8 | 端点、执行上下文或设备已退出 |
-| `DONOS_E_NOSYS` | −9 | 未知系统调用 |
-| `DONOS_E_LIMIT` | −10 | 超过申报能力或容量上限 |
-| `DONOS_E_DEADLINE` | −11 | 命令已超过受理窗口 |
+## 4. 权限与生命周期
 
-内部 `motion_status_t` 可以映射到这些值，但 ABI 不承诺所有内部错误码永久相同。任何错误都不能被转换成“已停止”或“反馈为零”。
+权限实现待后续阶段。调用身份取当前内核上下文，不接受用户自报；按当前上下文+完整接线世代句柄查能力。apply要求目标APPLY、非世界参照READ；object_read要求READ。端点采用独立SEND/RECEIVE/OWN权限，创建者获得OWN/RECEIVE，启动根服务可授予SEND；八调用表暂不开放用户委托接口。ATTACH/DELEGATE只预留权限位，未来接口未实现。
 
-## 8. 版本与兼容检查
+权限不足E_PERMISSION；死世代E_NO_WIRE/E_DEAD。撤销和退出阻止未来操作，不回滚已受理运动。设备替换不能继承旧反馈、定时任务或停止确认。根启动授权、权限撤销和故障恢复必须有独立测试，不能由布局门禁宣称完成。
 
-后续测试必须覆盖：错误版本、错误结构体大小、非零保留字段、非法 dof、越界指针、过期句柄、撤销能力、未知调用号、队列背压和时间回绕。两个架构必须返回相同语义，即使入口寄存器不同。
+## 5. 缓冲区、原子性与等待
+
+用户缓冲指针8字节对齐，精确长度；检查pointer+length溢出、规范用户地址范围和所需读写页权限。输入完整copyin后才校验和提交，不能直接解引用。输出copyout可能在故障时已部分写入用户内存；返回E_INVAL，用户必须丢弃整个输出。内核逻辑更新不提交；接收copy失败时保留原消息，只有完整copy成功后才消费。单核实现需在复制期间避免映射变化，未来并发必须固定映射或采用等价保护。
+
+有限相对timeout_ns，0轮询，不提供无限等待。checked u64计算now+timeout，溢出E_OVERFLOW，绝不静默回绕。每次检查顺序：端点/权限与缓冲合法性，已排队消息，到期；因此相等时已有消息优先，轮询无消息E_AGAIN，非零到期E_TIMEOUT。队满发送E_AGAIN，不覆盖或分配序号。内核自身单调时钟溢出属于受控平台故障，不能把回绕当新纪元。
+
+## 6. 错误及证据
+
+E_INVAL=-1，E_NO_WIRE=-2，E_NO_FRAME=-3，E_PERMISSION=-4，E_AGAIN=-5，E_TIMEOUT=-6，E_OVERFLOW=-7，E_DEAD=-8，E_NOSYS=-9，E_LIMIT=-10，E_DEADLINE=-11；以公共头文件宏为准。内部motion_status_t通过显式转换映射，不能硬转。错误不意味着已停止或反馈为零。
+
+`make check-abi`：双架构编译布局/端序/宽度探针，宿主纯结构验证和载荷往返，宽度/载荷/保留位三个变异检查。它不验证用户地址、权限、排队、寄存器保存或特权隔离，这些是故障矩阵中的待实现运行时验收项。

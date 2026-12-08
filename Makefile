@@ -354,7 +354,7 @@ clean:
 .PHONY: check-symbols check-docs check-release check-all check-purity \
         check-single-core check-spdx check-size check-slim check-drivers \
         check-brain-variants bench-latency fuzz check-timed-motion check-bench-log \
-        check-audit-fixes check-kernel-boundary kernel-size \
+        check-audit-fixes check-kernel-boundary check-abi kernel-size \
         host-test sanitize
 check-symbols:
 	@set -e; \
@@ -400,6 +400,9 @@ check-purity:
 
 # 微内核机制与运动基座的依赖边界：禁止 kernel 头文件、进程/IPC 类型和
 # 系统调用表面进入 base。变异脚本逐项证明每种违规都会被拒绝。
+check-abi:
+	@bash tools/check-abi.sh
+
 check-kernel-boundary:
 	@bash tools/check-kernel-boundary.sh
 	@bash tools/falsify-kernel-boundary.sh
@@ -876,7 +879,7 @@ check-single-core:
 	done; \
 	echo "  ok   单核、不可重入：无并发原语，中断不跑运动环，模型已声明"
 
-check-release: check-symbols check-docs check-purity check-single-core check-spdx check-kernel-boundary
+check-release: check-symbols check-docs check-purity check-single-core check-spdx check-kernel-boundary check-abi
 	@echo "=== 发布前门禁通过 / release gate passed ==="
 
 # 驱动选项门禁：默认镜像不得带车轮/关节驱动符号；显式 DRIVERS=wheel/joint

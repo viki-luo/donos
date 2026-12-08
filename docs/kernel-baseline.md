@@ -1,6 +1,6 @@
 # 微内核迭代基线
 
-测量提交：`450463d`。运行 `make kernel-size` 可重算；`make check-size` 复核镜像与静态内存预算。
+测量提交：`ab92690`（工作区未提交改动；镜像来自该报告中的临时目录，SHA-256 记录于 `build/kernel-baseline-report.txt`）。`tools/kernel-size.sh` 每次都会以固定配置 `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` 实际重建两个镜像到临时目录并测量，不复用旧产物；工作区改动会在报告里标明 `dirty`。`make check-size` 复核默认构建产物预算。
 
 ## 源码
 
@@ -17,7 +17,7 @@
 
 ## 发布镜像
 
-现有 `build/x86_64/donos.bin` 与 `build/riscv64/donos.bin` 的 `tools/size.sh` 结果：
+重新构建镜像的 `tools/size.sh` 结果：
 
 | 指标 | x86_64 | riscv64 |
 |---|---:|---:|

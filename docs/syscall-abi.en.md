@@ -1,119 +1,94 @@
-# DONos syscall ABI v1
+# DONos syscall ABI v1 (unreleased revision)
 
-This document freezes the first user-mode ABI. It is a contract for subsequent implementation, **not a claim that these syscalls are already implemented**. It uses no file descriptors, paths or `ioctl`.
+`include/donos/abi_v1.h` is the authoritative layout. v1 has not shipped, so this corrects its draft without incrementing the version. No syscall entry, authority, IPC queue or user-mode implementation is claimed. No paths or file descriptors are used.
 
-## 1. Calling convention
+## 1. Entry and registers
 
 | Item | x86_64 | riscv64 |
 |---|---|---|
-| Instruction | `int 0x80` | `ecall` |
-| Syscall number | `RAX` | `a7` |
-| Arguments 1–6 | `RDI, RSI, RDX, RCX, R8, R9` | `a0–a5` |
-| Return value | `RAX`, signed 64-bit | `a0`, signed 64-bit |
-| Return address | `iretq` to user RIP | `sret` to `sepc` |
+| Instruction / number | int 0x80 / RAX | ecall / a7 |
+| Arguments 1–6 | RDI, RSI, RDX, RCX, R8, R9 | a0–a5 |
+| Signed i64 result | RAX | a0 |
+| Preserved registers | Every GPR except RAX, including RSP | Every GPR except a0, including SP and a7 |
+| Return | iretq to RIP after interrupt | sepc += 4 then sret; never repeat ecall |
 
-Arguments are 64-bit unsigned bit patterns. The return value is nonnegative on success or a negative error. The kernel must preserve every register declared nonvolatile by the ABI and must never treat user register contents as a kernel pointer.
+Argument 4 on x86 is RCX, not syscall's R10. User entry stacks align to 16 bytes; x86 user code disables the red zone, and riscv SP remains 16-byte aligned. Kernel stacks are separate from untrusted user stacks. Floating point and vectors are unsupported initially: user compilation must disable them and violations terminate only that context; implementation must prevent register leakage.
 
-`int 0x80` was chosen for x86_64 because the existing IDT/iretq path can be reused. Argument 4 is `RCX`, not the `R10` used by the `syscall` instruction. Changing the entry mechanism requires an ABI version bump; register meanings must not change silently.
+On return the kernel checks CS/SS, user addresses and privilege state, preserves ordinary user flags, and prevents elevation through RFLAGS IOPL/NT or sstatus SPP/SUM. Never copy untrusted privilege bits blindly. Exceptions and argument rejection must preserve the specified registers. Runtime QEMU validation comes later.
 
-## 2. Common rules
+## 2. Calls
 
-- Every structure starts with `u32 abi_version` and `u32 size_bytes`; v1 uses `abi_version=1`.
-- Sizes are bytes, reserved fields must be zero, and nonzero reserved fields return `DONOS_E_INVAL`.
-- Every input/output pointer is a user virtual address. The kernel validates user range, length, alignment and accessibility before copying; it never dereferences user pointers directly.
-- Output structures are committed only when the whole operation succeeds; failure cannot leave a partial update.
-- Events and messages contain no kernel pointers. Handles, contexts, endpoints and address spaces carry generations and dead handles never revive.
-- `sys_time_read` returns monotonic nanoseconds. If the signed 64-bit range is exceeded it returns `DONOS_E_OVERFLOW` rather than wrapping to a negative time.
-- Future events are refused. `duration_ns=0`, a wrapping endpoint or an expired window is an error. Window expiry does not revoke accepted motion.
-- Exiting a context revokes future command authority, not motion an object already accepted.
+Unused argument registers must be zero. Success is nonnegative and errors negative.
 
-## 3. Numbers and arguments
+| Number | Name | Arguments | Success |
+|---:|---|---|---|
+| 1 | sys_motion_apply | input_ptr, input_size | 0 |
+| 2 | sys_object_read | wire, output_ptr, output_size | 0 |
+| 3 | sys_endpoint_create | capacity, flags | endpoint (1..INT64_MAX) |
+| 4 | sys_endpoint_send | endpoint, input_ptr, input_size | 0 |
+| 5 | sys_endpoint_wait | endpoint, output_ptr, output_size, timeout_ns | 0 |
+| 6 | sys_yield | none | 0 |
+| 7 | sys_exit | status | never returns |
+| 8 | sys_time_read | none | monotonic ns (<=INT64_MAX) |
 
-| Name | Number | Arguments | Success result |
-|---|---:|---|---|
-| `sys_motion_apply` | 1 | `event_user_ptr` | 0 |
-| `sys_object_read` | 2 | `wire, output_user_ptr` | 0 |
-| `sys_endpoint_create` | 3 | `queue_capacity, flags` | endpoint handle |
-| `sys_endpoint_send` | 4 | `endpoint, message_user_ptr, message_size` | 0 |
-| `sys_endpoint_wait` | 5 | `endpoint, message_user_ptr, timeout_ns` | 0 |
-| `sys_yield` | 6 | none | 0 |
-| `sys_exit` | 7 | `status` | no return |
-| `sys_time_read` | 8 | none | current nanoseconds |
+Capacity is 1..64, create flags=0. Unknown calls return E_NOSYS. time_read returns E_OVERFLOW above the signed result range, never negative time. Endpoint encoding/allocation must stay <=INT64_MAX; zero is invalid, exhausted generations retire. Object wires retain full u64 identity and differ from endpoint handles.
 
-Unknown syscall numbers return `DONOS_E_NOSYS`.
+## 3. Layouts
 
-Endpoint capacity is 1–64 and `flags` must be zero. `sys_endpoint_wait` waits only when the queue is empty and the timeout has not elapsed. `timeout_ns=0` polls once and returns `DONOS_E_AGAIN`; a dead endpoint returns `DONOS_E_DEAD`; expiry returns `DONOS_E_TIMEOUT`.
+Only 64-bit little-endian targets, fixed-width integers and natural 8-byte structure alignment are supported. No native pointers, long, bool or compiler enums cross the boundary. Sizes match exactly, including inputs and outputs; shorter and larger structures are refused. Every header is `u32 abi_version=1, u32 size_bytes`.
 
-A full queue returns `DONOS_E_AGAIN` to `sys_endpoint_send`; old messages are never overwritten and object command sequence is not advanced. A failed send cannot simultaneously be reported as object acceptance.
-
-## 4. Motion event v1 (96 bytes)
+### Motion donos_motion_v1: 96 bytes
 
 | Offset | Type | Field |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 96` |
-| 8 | `u64` | `wire` |
-| 16 | `u64` | `frame`; zero is the world frame |
-| 24 | `u64` | `issued_at_ns` |
-| 32 | `u64` | `duration_ns`, acceptance window |
-| 40 | `u32` | `dof`, 1–6 |
-| 44 | `u32` | `reserved0 = 0` |
-| 48 | `i64[6]` | `motion_q`, Q32.32 |
+| 0,4 | u32,u32 | abi_version, size_bytes=96 |
+| 8,16 | u64,u64 | wire, frame (0 world) |
+| 24,32 | u64,u64 | issued_at_ns, duration_ns (acceptance window) |
+| 40,44 | u32,u32 | dof (1..6), reserved0=0 |
+| 48 | i64[6] | motion_q (first three m/s, last three rad/s, Q32.32) |
 
-`motion_q[0..2]` is linear velocity in m/s and `motion_q[3..5]` is angular velocity in rad/s. Entries beyond `dof` must be zero. A nonzero `frame` must be a live wire for which the caller has appropriate authority.
+Unused axes are zero. Future/empty-window events return E_INVAL; endpoint addition overflow E_OVERFLOW; beyond the inclusive window E_DEADLINE. All i64 patterns are structurally legal; device limits and checked conversions may still refuse them. The ABI never clamps. Window expiry does not revoke accepted motion.
 
-## 5. Object-read result v1 (128 bytes)
+### Object snapshot donos_object_v1: 136 bytes
 
 | Offset | Type | Field |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 128` |
-| 8 | `i64[3]` | `position_q`, metres |
-| 32 | `i64[4]` | `orientation_q`, unit quaternion `{w,x,y,z}`; all zero means undeclared |
-| 64 | `i64[3]` | `linear_q`, m/s |
-| 88 | `i64[3]` | `angular_q`, rad/s |
-| 112 | `u64` | `sample_success_at_ns` |
-| 120 | `u32` | `sample_status` |
-| 124 | `u32` | `flags` |
+| 0,4 | u32,u32 | abi_version, size_bytes=136 |
+| 8 | i64[3] | position_q (metres) |
+| 32 | i64[4] | orientation_q (unit w,x,y,z quaternion; zero means undeclared) |
+| 64,88 | i64[3],i64[3] | linear_q, angular_q |
+| 112,120 | u64,u64 | sample_success_at_ns, observed_at_ns |
+| 128,132 | u32,u32 | sample_status, flags |
 
-`sample_status`: `0=UNTRIED`, `1=OK`, `2=FAILED`, `3=NO_CALLBACK`.
+Sample status: 0 UNTRIED, 1 OK, 2 FAILED, 3 NO_CALLBACK. Flags: bit0 SAMPLE_VALID, bit1 DEVICE_ATTACHED, others zero. **There is no FEEDBACK_FRESH bit.** Objects report facts; brains choose policy: current device attached, a successful sample exists, latest attempt OK, observed>=success, and age within the brain's threshold. SAMPLE_VALID alone does not mean fresh. With no successful sample success=0 and valid=0; time zero alone never determines validity.
 
-`flags`: `bit0=SAMPLE_VALID`, `bit1=FEEDBACK_FRESH`, `bit2=DEVICE_ATTACHED`; all other bits must be zero. Historical values and `SAMPLE_VALID` do not imply current freshness. Freshness depends on the latest success, latest attempt result and the caller-selected maximum age.
-
-## 6. IPC message v1 (128 bytes)
+### IPC donos_message_v1: 144 bytes
 
 | Offset | Type | Field |
 |---:|---|---|
-| 0 | `u32` | `abi_version = 1` |
-| 4 | `u32` | `size_bytes = 128` |
-| 8 | `u64` | `sequence` |
-| 16 | `u64` | `source` |
-| 24 | `u64` | `destination` |
-| 32 | `u64` | `issued_at_ns` |
-| 40 | `u32` | `kind`, must be zero in v1 |
-| 44 | `u32` | `flags = 0` |
-| 48 | `u64[10]` | `payload` |
+| 0,4 | u32,u32 | abi_version, size_bytes=144 |
+| 8,16,24,32 | u64 each | sequence, source, destination, issued_at_ns |
+| 40,44 | u32,u32 | kind, flags=0 |
+| 48 | u64[12] | payload (96 bytes) |
 
-The sending endpoint assigns `sequence`; the receiver cannot forge an accepted sequence. The kernel fills `source` and never trusts the user-provided value. `payload` is opaque and uses the motion-event v1 layout for motion; it cannot carry a kernel address.
+Kind 0 is opaque, 1 motion; others refused. Send input source/sequence must be zero and destination equals the endpoint argument. Successful enqueue assigns trusted sender identity and per-queue sequence in the kernel; sequence starts at 1, exhaustion refuses without advancing. Opaque data fills 96 bytes; motion encodes a 96-byte motion structure whose receiver separately validates layout and acceptance window. Decode using memcpy into a distinct structure, not an incompatible pointer cast.
 
-## 7. Error codes
+IPC success means enqueued, not object acceptance. sys_motion_apply is the sole direct user motion entry. Generic IPC never automatically bypasses authority to call base_apply; the receiving service needs its own authorization. IPC and object command sequences are separate. Payload integers have no kernel-pointer semantics and must never be dereferenced as kernel addresses.
 
-| Name | Value | Meaning |
-|---|---:|---|
-| `DONOS_E_INVAL` | −1 | invalid structure, version, argument or pointer |
-| `DONOS_E_NO_WIRE` | −2 | missing wire or generation mismatch |
-| `DONOS_E_NO_FRAME` | −3 | missing or unusable reference frame |
-| `DONOS_E_PERMISSION` | −4 | insufficient or revoked authority |
-| `DONOS_E_AGAIN` | −5 | full/empty queue; nonblocking operation cannot complete |
-| `DONOS_E_TIMEOUT` | −6 | wait or driver reply timed out |
-| `DONOS_E_OVERFLOW` | −7 | time, sequence or numeric overflow |
-| `DONOS_E_DEAD` | −8 | endpoint, execution context or device exited |
-| `DONOS_E_NOSYS` | −9 | unknown syscall |
-| `DONOS_E_LIMIT` | −10 | declared capability or capacity exceeded |
-| `DONOS_E_DEADLINE` | −11 | command passed its acceptance window |
+## 4. Authority and lifecycle
 
-Internal `motion_status_t` may map to these values, but the ABI does not freeze every internal error code. No error may be translated into “stopped” or “zero feedback”.
+Implementation is deferred. Identity comes from the current kernel context, never user claims. Capabilities are looked up by current context plus the full generation-bearing wire: APPLY for motion target, READ for non-world frame, READ for object_read. Endpoints use separate SEND/RECEIVE/OWN permissions: creator receives OWN/RECEIVE, the trusted root bootstrap grants SEND. The eight-call surface does not yet expose user delegation; ATTACH/DELEGATE are reserved for later interfaces.
 
-## 8. Compatibility checks
+Insufficient authority is E_PERMISSION; dead generations E_NO_WIRE/E_DEAD. Revocation and exit block future operations without rolling back accepted motion. Device replacement inherits no feedback validity, task or stop confirmation. Bootstrap grants, revocation and fault recovery need separate runtime tests; layout gates cannot prove them.
 
-Tests must cover wrong versions, wrong sizes, nonzero reserved fields, invalid dof, out-of-range pointers, dead handles, revoked capabilities, unknown calls, queue backpressure and time wrap. Both architectures must return the same semantics even though their entry registers differ.
+## 5. Buffers, commit semantics and waits
+
+User buffers align to 8 bytes and have exact lengths. Check pointer+length overflow, canonical user range and required page permissions. Fully copy input before validation/commit; no direct dereference. A failing copyout may already have partially written user memory: return E_INVAL and require the caller to discard the entire output. Kernel logical updates do not commit; receive copy failure preserves the queued message until a complete copy succeeds. Single-core code must prevent mapping changes during the copy; future concurrency requires pinning or equivalent protection.
+
+Timeouts are finite relative durations; zero polls, no infinite sentinel. Checked u64 now+timeout returns E_OVERFLOW on overflow and never wraps. Check order: endpoint/authority/buffer validity, queued message, expiry. A queued message therefore wins at an equal timestamp. Empty poll returns E_AGAIN; nonzero elapsed wait E_TIMEOUT. Full send returns E_AGAIN without overwriting or allocating sequence. Overflow of the underlying monotonic clock is a controlled platform fault, not a new epoch.
+
+## 6. Errors and evidence
+
+E_INVAL=-1, E_NO_WIRE=-2, E_NO_FRAME=-3, E_PERMISSION=-4, E_AGAIN=-5, E_TIMEOUT=-6, E_OVERFLOW=-7, E_DEAD=-8, E_NOSYS=-9, E_LIMIT=-10, E_DEADLINE=-11; see the public macros. Internal motion_status_t needs explicit mapping, not a cast. Errors never imply rest or zero feedback.
+
+`make check-abi` compiles dual-architecture layout/endian/width probes, runs host pure-structure and payload-roundtrip tests, and rejects width/payload/reserved-field mutants. It does not test user addresses, authority, queues, saved registers or privilege isolation; those remain pending runtime acceptance items in the fault matrix.

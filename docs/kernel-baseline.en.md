@@ -1,6 +1,6 @@
 # Microkernel iteration baseline
 
-Measured at commit `450463d`. Run `make kernel-size` to recalculate and `make check-size` to recheck image and static-memory budgets.
+Measured at commit `ab92690` (working tree may be dirty; see the report). `tools/kernel-size.sh` always rebuilds both images into a temporary directory with fixed configuration `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` and never reuses old artifacts; the report (`build/kernel-baseline-report.txt`) records commit, dirty state, toolchain versions and image SHA-256. `make check-size` rechecks the default build budgets.
 
 ## Source
 
@@ -17,7 +17,7 @@ Base runtime excludes public headers, `brain/`, the monitor, device adapters and
 
 ## Release images
 
-Current `tools/size.sh` results for `build/x86_64/donos.bin` and `build/riscv64/donos.bin`:
+Current `tools/size.sh` results on the freshly rebuilt images:
 
 | Metric | x86_64 | riscv64 |
 |---|---:|---:|
