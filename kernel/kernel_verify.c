@@ -43,38 +43,42 @@ static void check(const char *what, bool ok)
 #if defined(__x86_64__)
 static uint64_t probe_rbx, probe_rbp, probe_r12, probe_r13, probe_r14, probe_r15;
 
+/*
+ * 把魔数放进全部 ABI 保留寄存器，执行 int 0x80，再读回。
+ * 所有寄存器都用显式命名变量，不依赖编译器分配；nr 经内存传入。
+ * 返回值经 rax 带回（"+r"），其它寄存器经全局变量读回。
+ */
 static int64_t syscall_with_probe(uint64_t nr)
 {
-        int64_t ret;
-        /* 显式寄存器变量：避免编译器为 6 个魔数分配时与保留寄存器冲突。 */
+        register uint64_t rax __asm__("rax") = nr;
+        register uint64_t rdi __asm__("rdi") = 0;
+        register uint64_t rsi __asm__("rsi") = 0;
+        register uint64_t rdx __asm__("rdx") = 0;
+        register uint64_t rcx __asm__("rcx") = 0;
         register uint64_t r8  __asm__("r8")  = 0;
         register uint64_t r9  __asm__("r9")  = 0;
-        register uint64_t v1  __asm__("r10") = UINT64_C(0x1111111111111111);
-        register uint64_t v2  __asm__("r11") = UINT64_C(0x2222222222222222);
-        register uint64_t v3  __asm__("rax") = nr;
         __asm__ volatile(
-                "movq   %[v1], %%rbx\n\t"     /* 0x1111… */
-                "movq   %[v2], %%rbp\n\t"     /* 0x2222… */
-                "movq   $0x3333333333333333, %%r12\n\t"
-                "movq   $0x4444444444444444, %%r13\n\t"
-                "movq   $0x5555555555555555, %%r14\n\t"
-                "movq   $0x6666666666666666, %%r15\n\t"
+                "movabsq $0x1111111111111111, %%rbx\n\t"
+                "movabsq $0x2222222222222222, %%rbp\n\t"
+                "movabsq $0x3333333333333333, %%r12\n\t"
+                "movabsq $0x4444444444444444, %%r13\n\t"
+                "movabsq $0x5555555555555555, %%r14\n\t"
+                "movabsq $0x6666666666666666, %%r15\n\t"
                 "int    $0x80\n\t"
-                "movq   %%rbx, %[rbx_o]\n\t"
-                "movq   %%rbp, %[rbp_o]\n\t"
-                "movq   %%r12, %[r12_o]\n\t"
-                "movq   %%r13, %[r13_o]\n\t"
-                "movq   %%r14, %[r14_o]\n\t"
-                "movq   %%r15, %[r15_o]\n\t"
-                : [rbx_o] "=m"(probe_rbx), [rbp_o] "=m"(probe_rbp),
-                  [r12_o] "=m"(probe_r12), [r13_o] "=m"(probe_r13),
-                  [r14_o] "=m"(probe_r14), [r15_o] "=m"(probe_r15),
-                  "+r"(v3)
-                : [v1] "r"(v1), [v2] "r"(v2),
-                  "D"(0), "S"(0), "d"(0), "c"(0), "r"(r8), "r"(r9)
-                : "memory", "rbx", "rbp", "r12", "r13", "r14", "r15");
-        ret = (int64_t)v3;
-        return ret;
+                "movq   %%rbx, %[rbx]\n\t"
+                "movq   %%rbp, %[rbp]\n\t"
+                "movq   %%r12, %[r12]\n\t"
+                "movq   %%r13, %[r13]\n\t"
+                "movq   %%r14, %[r14]\n\t"
+                "movq   %%r15, %[r15]\n\t"
+                : [rbx] "=m"(probe_rbx), [rbp] "=m"(probe_rbp),
+                  [r12] "=m"(probe_r12), [r13] "=m"(probe_r13),
+                  [r14] "=m"(probe_r14), [r15] "=m"(probe_r15),
+                  "+r"(rax), "+r"(rdi), "+r"(rsi), "+r"(rdx),
+                  "+r"(rcx), "+r"(r8), "+r"(r9)
+                :
+                : "r11", "memory", "rbx", "rbp", "r12", "r13", "r14", "r15");
+        return (int64_t)rax;
 }
 #elif defined(__riscv)
 static uint64_t probe_s0, probe_s1, probe_s2, probe_s3;
