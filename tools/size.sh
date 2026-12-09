@@ -22,10 +22,13 @@ fi
 SELFTEST="${SELFTEST:-0}"
 
 if [ "$SELFTEST" = "1" ]; then
-        X86_LOAD_MAX=$((224 * 1024))
+        # 自检构建是工具不是产品：C-01 加入 kernel_verify（上下文/系统调用
+        # 自检及其测试栈）后，x86_64 代码+数据按页粒度增长约 32 KiB。
+        # 预算按页对齐上调，仍保留足够余量捕捉意外膨胀。
+        X86_LOAD_MAX=$((256 * 1024))
         X86_STATIC_MAX=$((192 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((160 * 1024))
+        RV_LOAD_MAX=$((192 * 1024))
         RV_STATIC_MAX=$((192 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR="selftest"

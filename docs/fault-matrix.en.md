@@ -90,7 +90,7 @@ Statuses: `tested` (rerunnable via `make check-all`, every cited assertion verif
 | FM-BRAIN-CRASH-01 | pending | none | E1+E2 | Planned: user-mode isolation with controlled exit (C-02) |
 | FM-IPC-FULL-01 | pending | none | E1+E2 | Planned: endpoint queues and backpressure (IPC stage after C-04) |
 | FM-IPC-POINTER-01 | pending | none | E1+E2 | Planned: checked copy-in/out and user-pointer validation (C-02) |
-| FM-CONTEXT-RECYCLE-01 | pending | none | E1+E2 | Planned: context generations (C-01) |
+| FM-CONTEXT-RECYCLE-01 | tested (E1) | E1 (dual-arch QEMU) | E1+E2 | `make check`: kernel_verify.c "a reused slot gets a fresh handle", "the old handle a is still dead after reuse", "a dead context cannot be switched to again"; generation-exhaustion retirement path and mutation script pending |
 | FM-ADDRESS-SPACE-01 | pending | none | E1+E2 | Planned: independent address spaces (C-02) |
 | FM-RESOURCE-LEAK-01 | pending | none | E1+E2 | Planned: resource teardown (C-02/C-03) |
 | FM-TIME-WRAP-01 | partial | E1+E2 (event-window wrap, task time rollback) | E1+E2 (wait/wake wrap) | Covered: base/verify.c "a window that wraps the clock counter is rejected" + test_timed.c "time rollback leaves the timed state untouched" + mutant `wrapped-deadline`; pending: endpoint-wait and timer-wake wrap paths (C-03) |
@@ -123,7 +123,7 @@ ABI layout and pure validation have automated evidence (`make check-abi`: layout
 | FM-BRAIN-CRASH-01 | Planned: page-fault/trap handling | Planned: controlled-exit event | Planned: kernel tears down that context; other contexts and the executor continue |
 | FM-IPC-FULL-01 | Planned: endpoint queue | Planned: `E_AGAIN` | Planned: sender retries or drops; object sequence never advances |
 | FM-IPC-POINTER-01 | Planned: copy-in validation | Planned: `E_INVAL` | Planned: caller fixes the buffer; kernel logic does not commit |
-| FM-CONTEXT-RECYCLE-01 | Planned: handle generation check | Planned: `E_DEAD` | Planned: caller reacquires the handle |
+| FM-CONTEXT-RECYCLE-01 | Context table (handle-generation lookup) | `kernel_ctx_switch` returns false; `kernel_ctx_alive` returns false | Caller creates a new context; the old handle stays dead |
 | FM-ADDRESS-SPACE-01 | Planned: page-fault handling | Planned: contained fault event | Planned: kernel terminates the faulting context; target unchanged |
 | FM-RESOURCE-LEAK-01 | Planned: teardown path | Planned: reclamation statistics | Planned: kernel reclaims on the exit path |
 | FM-TIME-WRAP-01 | Every layer (overflow checks) | `E_OVERFLOW`/controlled fault | Caller handles the error; wrap is never treated as time regression |

@@ -38,9 +38,11 @@ static idtr_t       idtr;
 /* 由 isr.asm 提供：48 个向量存根地址，以及给未使用向量用的空存根 */
 extern const u64 isr_stub_table[48];
 extern void      isr_spurious(void);
+extern void      isr_syscall(void);      /* 向量 0x80：int 0x80 系统调用入口 */
 
 /* 引导阶段的 64 位代码段选择子（见 boot.asm 的 GDT） */
 #define KERNEL_CS 0x08
+#define SYSCALL_VECTOR 0x80
 
 static void idt_set(u32 v, u64 handler)
 {
@@ -60,6 +62,13 @@ void arch_idt_init(void)
 
         for (u32 v = 0; v < 48; v++)
                 idt_set(v, isr_stub_table[v]);
+
+        /*
+         * 系统调用入口（ABI §1：int 0x80）。C-01 阶段仍从内核态进入
+         * （DPL=0），用户态 CPL=3 与 DPL=3 门属于 C-02 用户态隔离。
+         * 独立存根使系统调用帧与异常帧同布局但派发路径分离。
+         */
+        idt_set(SYSCALL_VECTOR, (u64)(uintptr_t)&isr_syscall);
 
         idtr.limit = (u16)(sizeof(idt) - 1);
         idtr.base  = (u64)(uintptr_t)&idt[0];

@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * context.S — riscv64 执行上下文保存/恢复原语
+ *
+ * kernel_ctx_switch_regs(save, restore)
+ *   a0 = save    (kernel_ctx_regs_t*)       保存当前 callee-saved + sp + ra
+ *   a1 = restore (const kernel_ctx_regs_t*) 恢复并跳转到 restore->rip
+ *
+ * kernel_ctx_regs_t 布局（8 字节步长，与 x86_64 同结构体）：
+ *   slot[0]  = ra      → +0
+ *   slot[1..12] = s0..s11 → +8..+96
+ *   sp → +104    rip → +112
+ * 首次切入：rip = trampoline，s0 = entry，s1 = arg。
+ */
+        .section .text
+        .p2align 2
+        .globl  kernel_ctx_switch_regs
+kernel_ctx_switch_regs:
+        /* 保存当前 ra 与 s0..s11 */
+        sd      ra,   0(a0)
+        sd      s0,   8(a0)
+        sd      s1,  16(a0)
+        sd      s2,  24(a0)
+        sd      s3,  32(a0)
+        sd      s4,  40(a0)
+        sd      s5,  48(a0)
+        sd      s6,  56(a0)
+        sd      s7,  64(a0)
+        sd      s8,  72(a0)
+        sd      s9,  80(a0)
+        sd      s10, 88(a0)
+        sd      s11, 96(a0)
+        sd      sp, 104(a0)
+        sd      ra, 112(a0)         /* 返回点 = 本函数的 ra */
+
+        /* 恢复目标 */
+        ld      ra, 112(a1)
+        ld      sp, 104(a1)
+        ld      s0,   8(a1)
+        ld      s1,  16(a1)
+        ld      s2,  24(a1)
+        ld      s3,  32(a1)
+        ld      s4,  40(a1)
+        ld      s5,  48(a1)
+        ld      s6,  56(a1)
+        ld      s7,  64(a1)
+        ld      s8,  72(a1)
+        ld      s9,  80(a1)
+        ld      s10, 88(a1)
+        ld      s11, 96(a1)
+        jr      ra
+
+        .globl  kernel_ctx_entry_trampoline
+kernel_ctx_entry_trampoline:
+        /* s0 = entry，s1 = arg；arch_init 已把 sp 对齐到 16。 */
+        mv      a0, s1
+        jalr    s0
+        /* entry 返回 = 隐式 exit(0) */
+        li      a0, 0
+        call    kernel_ctx_exit
+1:      j       1b

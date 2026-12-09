@@ -116,6 +116,10 @@ isr_common:
         ; 10 次压栈 = 80 字节，原向量/错误码/RIP 在 +80/+88/+96。
         ; r12 是 C ABI 的非易失寄存器，C 返回后仍指向同一异常帧。
         mov     r12, rsp
+        mov     rax, [r12 + 80]         ; 向量号
+        cmp     rax, 0x80
+        je      syscall_path
+
         mov     rdi, [r12 + 80]         ; 向量号
         mov     rsi, [r12 + 88]         ; 错误码
         lea     rdx, [r12 + 96]         ; 可写的 saved-RIP 地址
@@ -125,7 +129,18 @@ isr_common:
         and     rsp, -16
         call    isr_dispatch
         mov     rsp, r12
+        jmp     isr_return
 
+syscall_path:
+        ; 栈向下增长：先 push 的 rax 地址最高，最后 push 的 r12 地址最低。
+        ; mov r12, rsp 后 r12 指向保存的 r12（最低地址）。
+        ; 以 r12 为基址，C 侧用正偏移读参数（见 syscall_arch.c）。
+        mov     rdi, r12
+        and     rsp, -16
+        call    syscall_dispatch
+        mov     rsp, r12
+
+isr_return:
         pop     r12
         pop     r11
         pop     r10
@@ -144,6 +159,20 @@ isr_common:
 global isr_spurious
 isr_spurious:
         iretq
+
+; ---------------------------------------------------------------------
+; 0x80：int 0x80 系统调用入口（ABI docs/syscall-abi.md §1）
+;
+; 复用 isr_common 的帧布局，但派发到 syscall_dispatch，后者可写回
+; 帧内 RAX（帧基 +0）作为返回值。参数寄存器 RDI/RSI/RDX/RCX/R8/R9
+; 位于帧基 +32/+24/+16/+8/+48/+40（见 isr_common 压栈顺序）。
+; ---------------------------------------------------------------------
+extern syscall_dispatch
+global isr_syscall
+isr_syscall:
+        push    qword 0                 ; 错误码占位（与异常帧对齐）
+        push    qword 0x80              ; 向量号
+        jmp     isr_common
 
 ; ---------------------------------------------------------------------
 ; 存根地址表：C 侧按序号取地址填 IDT，避免写 48 个 extern 声明。

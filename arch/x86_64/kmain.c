@@ -21,6 +21,11 @@
 #include "object.h"
 #include "verify.h"
 
+#if DONOS_SELFTEST
+/* kernel/kernel_verify.c（仅自检构建链接） */
+unsigned kernel_verify(void);
+#endif
+
 /* PIT 频率与每个节拍对应的纳秒数 */
 #define TICK_HZ     100u
 #define NS_PER_TICK (1000000000ULL / TICK_HZ)
@@ -160,6 +165,9 @@ void kernel_main(u32 magic, u32 info)
          */
 #if DONOS_SELFTEST
         monitor_verify();
+
+        /* C-01：系统调用入口与执行上下文（IDT 已装、时钟已起） */
+        kernel_verify();
 #endif
 
         /*

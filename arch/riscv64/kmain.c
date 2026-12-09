@@ -18,6 +18,11 @@
 #include "object.h"
 #include "verify.h"
 
+#if DONOS_SELFTEST
+/* kernel/kernel_verify.c（仅自检构建链接） */
+unsigned kernel_verify(void);
+#endif
+
 /* 打印 Q32.32，带三位小数且保留符号（只打整数会把 -0.5 打成「-0」） */
 static void put_fixed(motion_fixed_t v)
 {
@@ -99,6 +104,9 @@ void kernel_main(u64 hartid, u64 dtb)
 
         /* 基座之外的监视器：只观察、不干预 */
         monitor_verify();
+
+        /* C-01：系统调用入口与执行上下文（需 trap 向量已安装、时钟已起） */
+        kernel_verify();
 #endif
 
         /*

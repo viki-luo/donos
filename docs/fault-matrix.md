@@ -90,7 +90,7 @@
 | FM-BRAIN-CRASH-01 | 待实现 | 无 | E1+E2 | 计划：用户态隔离与受控退出（C-02） |
 | FM-IPC-FULL-01 | 待实现 | 无 | E1+E2 | 计划：端点队列与背压（C-04 后的 IPC 阶段） |
 | FM-IPC-POINTER-01 | 待实现 | 无 | E1+E2 | 计划：受控 copy-in/out 与用户指针校验（C-02） |
-| FM-CONTEXT-RECYCLE-01 | 待实现 | 无 | E1+E2 | 计划：上下文世代（C-01） |
+| FM-CONTEXT-RECYCLE-01 | 已有验证（E1） | E1（双架构 QEMU） | E1+E2 | `make check`：kernel_verify.c「a reused slot gets a fresh handle」「the old handle a is still dead after reuse」「a dead context cannot be switched to again」；世代耗尽退休路径与变异脚本待补 |
 | FM-ADDRESS-SPACE-01 | 待实现 | 无 | E1+E2 | 计划：独立地址空间（C-02） |
 | FM-RESOURCE-LEAK-01 | 待实现 | 无 | E1+E2 | 计划：资源回收（C-02/C-03） |
 | FM-TIME-WRAP-01 | 部分验证 | E1+E2（事件窗口回绕、任务时间回退） | E1+E2（等待/唤醒回绕） | 已覆盖：base/verify.c「a window that wraps the clock counter is rejected」+ test_timed.c「time rollback leaves the timed state untouched」+ 变异 `wrapped-deadline`；待实现：端点等待与定时器唤醒的回绕路径（C-03） |
@@ -123,7 +123,7 @@ ABI 结构与纯校验的自动化证据见 `make check-abi`（布局探针、27
 | FM-BRAIN-CRASH-01 | 计划：页错误/异常处理 | 计划：受控退出事件 | 计划：内核回收该上下文；其他上下文与执行服务继续 |
 | FM-IPC-FULL-01 | 计划：端点队列 | 计划：`E_AGAIN` | 计划：发送方重试或放弃；物件命令序号不推进 |
 | FM-IPC-POINTER-01 | 计划：copy-in 校验 | 计划：`E_INVAL` | 计划：调用者修正缓冲区；内核逻辑不提交 |
-| FM-CONTEXT-RECYCLE-01 | 计划：句柄世代校验 | 计划：`E_DEAD` | 计划：调用者重新获取句柄 |
+| FM-CONTEXT-RECYCLE-01 | 上下文表（句柄世代查找） | `kernel_ctx_switch` 返回 false、`kernel_ctx_alive` 返回 false | 调用者重新创建上下文；旧句柄永久失效 |
 | FM-ADDRESS-SPACE-01 | 计划：页错误处理 | 计划：受控页故障事件 | 计划：内核终止故障上下文；目标空间不变 |
 | FM-RESOURCE-LEAK-01 | 计划：资源回收路径 | 计划：回收统计 | 计划：内核在退出路径统一回收 |
 | FM-TIME-WRAP-01 | 各层（溢出检查） | `E_OVERFLOW`/受控故障 | 调用者按错误处理；不得把回绕当时间回退 |

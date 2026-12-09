@@ -1,0 +1,57 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; context.asm — x86_64 执行上下文保存/恢复原语
+;
+; kernel_ctx_switch_regs(save, restore)
+;   rdi = save    (kernel_ctx_regs_t*)       保存当前 callee-saved + rsp + 返回 rip
+;   rsi = restore (const kernel_ctx_regs_t*) 恢复并跳转到 restore->rip
+;
+; kernel_ctx_regs_t 布局（8 字节步长）：
+;   slot[0..5] = rbx,rbp,r12,r13,r14,r15  → +0..+40（slot[6..12] 未用）
+;   sp  → +104    rip → +112
+;
+; 首次切换：arch_init 把 rip 填 kernel_ctx_entry_trampoline，
+; r12 = entry，r13 = arg。switch_regs 做 jmp（不是 call），
+; 栈顶已对齐 16，trampoline 直接 call entry。
+
+BITS 64
+DEFAULT ABS
+
+section .text
+
+global kernel_ctx_switch_regs
+kernel_ctx_switch_regs:
+        ; ---- 保存当前 ----
+        mov     [rdi + 0],  rbx
+        mov     [rdi + 8],  rbp
+        mov     [rdi + 16], r12
+        mov     [rdi + 24], r13
+        mov     [rdi + 32], r14
+        mov     [rdi + 40], r15
+        lea     rax, [rsp + 8]       ; 弹掉本函数返回地址后的 rsp
+        mov     [rdi + 104], rax
+        mov     rax, [rsp]           ; 本函数的返回地址 = 恢复点
+        mov     [rdi + 112], rax
+
+        ; ---- 恢复目标 ----
+        mov     rbx,  [rsi + 0]
+        mov     rbp,  [rsi + 8]
+        mov     r12,  [rsi + 16]
+        mov     r13,  [rsi + 24]
+        mov     r14,  [rsi + 32]
+        mov     r15,  [rsi + 40]
+        mov     rsp,  [rsi + 104]
+        mov     rax,  [rsi + 112]
+        jmp     rax
+
+; 首次切入新上下文时 rip 指向这里。r12 = entry，r13 = arg。
+global kernel_ctx_entry_trampoline
+kernel_ctx_entry_trampoline:
+        mov     rdi, r13
+        call    r12
+        ; entry 返回 = 隐式 exit(0)
+        xor     edi, edi
+        extern   kernel_ctx_exit
+        call    kernel_ctx_exit
+        ; kernel_ctx_exit 不返回
+
+section .note.GNU-stack noalloc noexec nowrite progbits

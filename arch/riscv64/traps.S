@@ -48,6 +48,7 @@ trap_entry:
         csrr    a0, scause
         csrr    a1, sepc
         csrr    a2, stval
+        mv      a3, sp                  /* frame：保存的寄存器，供 ecall 派发 */
         call    trap_dispatch
         /* trap_dispatch returns the exact sepc to resume at in a0. */
         csrw    sepc, a0

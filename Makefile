@@ -71,7 +71,8 @@ CFLAGS    := --target=$(TARGET_TRIPLE) \
              -fno-pic -fno-pie \
              $(ARCH_CFLAGS) \
              -Wall -Wextra -Werror \
-             -Ibase/include -Ibrain/include -Imonitor/include -Idrivers/include -Iarch/$(ARCH)/include
+             -Ibase/include -Ibrain/include -Imonitor/include -Idrivers/include \
+             -Ikernel/include -Iarch/$(ARCH)/include
 
 # 用 clang 驱动链接，它会按 --target 选择 ELF 模式并使用 lld。
 # 直接调 ld.lld 在 MSYS2 上会误用 PE 驱动。
@@ -154,16 +155,19 @@ endif
 ifeq ($(ARCH),x86_64)
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c \
-                   arch/x86_64/mmu.c arch/x86_64/mmu_verify.c
+                   arch/x86_64/mmu.c arch/x86_64/mmu_verify.c \
+                   kernel/kernel_verify.c
 SELFTEST_ONLY_PROBE := arch/x86_64/mmu_probe.asm
 else
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
-                   monitor/monitor_verify.c arch/riscv64/mmu_verify.c
+                   monitor/monitor_verify.c arch/riscv64/mmu_verify.c \
+                   kernel/kernel_verify.c
 SELFTEST_ONLY_PROBE := arch/riscv64/mmu_probe.S
 endif
 
 C_SRCS := $(filter-out $(SELFTEST_ONLY_C), \
             $(wildcard base/*.c) \
+            $(wildcard kernel/*.c) \
             $(BRAIN_SRCS) \
             $(wildcard monitor/*.c) \
             $(wildcard drivers/*.c) \
@@ -331,6 +335,7 @@ check:
 		fi; \
 		grep -qE '^  monitor failures = 0$$' $$log || { echo "$$arch 监视器自检失败"; grep -E 'monitor failures' $$log; exit 1; }; \
 		grep -qE '^  brain failures = 0$$' $$log || { echo "$$arch 大脑热切换自检失败"; grep -E 'brain failures' $$log; exit 1; }; \
+		grep -qE '^  kernel failures = 0$$' $$log || { echo "$$arch C-01 系统调用/上下文自检失败"; grep -E 'kernel failures' $$log; exit 1; }; \
 		grep -qE '^  mmu failures = 0$$' $$log || { echo "$$arch MMU 自检失败"; grep -E 'mmu failures' $$log; exit 1; }; \
 		grep -q 'protection: what the MMU actually enforces' $$log || { echo "$$arch 未自报保护状态"; exit 1; }; \
 		if logs=$$($(NM) build/$$arch/selftest/donos.bin 2>/dev/null | grep ' U ' | awk '{print $$2}'); \
@@ -864,7 +869,7 @@ check-spdx:
 check-single-core:
 	@set -e; \
 	if hits=$$(grep -rInE '__atomic|_Atomic|spinlock|spin_lock|mutex|memory_order|__sync_' \
-		base brain monitor drivers arch base/include 2>/dev/null); then \
+		base brain monitor drivers arch kernel base/include kernel/include 2>/dev/null); then \
 		echo "源码出现并发原语，但接线表与物件表尚未加锁（见 docs/design.md 并发模型）:"; \
 		echo "$$hits"; exit 1; \
 	fi; \

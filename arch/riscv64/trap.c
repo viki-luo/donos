@@ -9,6 +9,7 @@
  * 中断的代码。基座与执行层都不知道中断的存在。
  */
 #include "arch.h"
+#include "../../kernel/include/syscall.h"
 
 /*
  * 定时器必须通过 SBI 调用设置，不能直接写 CLINT 的 mtimecmp。
@@ -197,8 +198,10 @@ u64 arch_ticks(void)
 
 /*
  * 由 traps.S 调用。scause 最高位为 1 表示中断，否则为异常。
+ * frame 指向保存的 x1（ra）；a0..a7 位于 +64/+8/+16/+24/+32/+40/+48/+120。
+ * 返回恢复地址（sepc）。
  */
-u64 trap_dispatch(u64 scause, u64 sepc, u64 stval)
+u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
 {
         if (scause & SCAUSE_INT) {
                 u64 code = scause & SCAUSE_CODE;
@@ -214,6 +217,33 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval)
                 arch_putdec(code);
                 arch_puts("\n");
                 halt();
+        }
+
+        /*
+         * scause 9 = ecall from S-mode。C-01 阶段没有用户态，系统调用
+         * 从 S 态发起；U 态 ecall（scause 8）属于 C-02 用户态隔离。
+         * ABI（docs/syscall-abi.md §1）：调用号 a7，参数 a0..a5，
+         * 返回值 a0；返回 sepc+4 跳过 ecall 指令本身。
+         */
+        /*
+         * scause 8 = ecall from U-mode：用户态系统调用入口（ABI §1）。
+         * 调用号 a7，参数 a0..a5，返回值 a0；返回 sepc+4 跳过 ecall 本身。
+         *
+         * 注意：S 态自己的 ecall（scause 9）是 SBI 调用，由 OpenSBI 在
+         * M 态拦截，永远到不了这里。因此本入口只能在 C-02 建立用户态
+         * 之后由真实 U 态调用验证；C-01 的 riscv64 自检跳过 ecall 探针。
+         */
+        if (scause == 8) {
+                int64_t ret = kernel_syscall_dispatch(
+                        frame[15],                 /* a7 = x17: +120 */
+                        frame[8],                  /* a0 = x10: +64  */
+                        frame[9],                  /* a1 = x11: +72  */
+                        frame[10],                 /* a2 = x12: +80  */
+                        frame[11],                 /* a3 = x13: +88  */
+                        frame[12],                 /* a4 = x14: +96  */
+                        frame[13]);                /* a5 = x15: +104 */
+                frame[8] = (u64)ret;               /* 写回 a0 */
+                return sepc + 4;
         }
 
         if (expected_fault.armed) {

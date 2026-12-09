@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * kernel/context.h — 执行上下文：保存/恢复与世代句柄
+ *
+ * 契约（docs/executor-contract.md §5 C-01）：
+ *   - 上下文退出路径不得触碰物件表；
+ *   - ctx 句柄单调不复用（世代耗尽退休）；
+ *   - 切换只保存/恢复寄存器，不理解运动。
+ *
+ * 这是机制层，不是运动基座：base/ 不感知进程。
+ */
+#ifndef DONOS_KERNEL_CONTEXT_H
+#define DONOS_KERNEL_CONTEXT_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#define KERNEL_CONTEXT_MAX 8u
+
+typedef uint64_t kernel_ctx_t;   /* 0 无效；非零带世代，不复用 */
+
+/* 上下文入口函数：不返回。返回时由内核标记 EXITED。 */
+typedef void (*kernel_ctx_entry_t)(void *arg);
+
+/*
+ * 保存的 callee-saved 寄存器 + 入口状态。
+ * 布局由 arch/<arch>/context.{asm,S} 约定，C 侧不直接访问字段语义，
+ * 但所有架构共用同一结构体尺寸，便于表项布局稳定。
+ *   slot[0..12]  架构相关的 callee-saved 寄存器
+ *   sp / rip     恢复时的栈顶与入口（首次切换后变为返回地址）
+ * x86_64 用 slot[0..5] = rbx,rbp,r12..r15；
+ * riscv64 用 slot[0..12] = ra,s0..s11（ra 占两份：保存点与返回点共用）。
+ */
+typedef struct {
+        uint64_t slot[13];
+        uint64_t sp;
+        uint64_t rip;
+} kernel_ctx_regs_t;
+
+typedef enum {
+        KERNEL_CTX_FREE = 0,
+        KERNEL_CTX_READY,
+        KERNEL_CTX_RUNNING,
+        KERNEL_CTX_EXITED,
+        KERNEL_CTX_RETIRED,     /* 世代耗尽，槽位永久退休 */
+} kernel_ctx_state_t;
+
+typedef struct {
+        kernel_ctx_state_t state;
+        uint64_t generation;    /* 从 1 起；到 UINT64_MAX 后退休 */
+        uint64_t id;            /* 完整句柄 = generation（v1 简化：generation 即 id） */
+        kernel_ctx_entry_t entry;
+        void *arg;
+        kernel_ctx_regs_t regs;
+        void *stack_base;       /* 由调用者提供；内核不分配 */
+        uint64_t stack_size;
+        int exit_status;
+} kernel_context_t;
+
+/* 初始化上下文表。 */
+void kernel_ctx_init(void);
+
+/*
+ * 创建上下文：在 stack_base..+stack_size 上构造初始帧，首次切换时
+ * 从 entry(arg) 开始执行。返回非零句柄；失败返回 0（表满/参数非法）。
+ */
+kernel_ctx_t kernel_ctx_create(kernel_ctx_entry_t entry, void *arg,
+                               void *stack_base, uint64_t stack_size);
+
+/* 切换到 ctx。返回 false 表示句柄无效/已退出。 */
+bool kernel_ctx_switch(kernel_ctx_t ctx);
+
+/* 当前上下文句柄；0 表示引导上下文（主循环）。 */
+kernel_ctx_t kernel_ctx_current(void);
+
+/* 当前上下文退出：标记 EXITED，切回引导上下文。不返回。 */
+void kernel_ctx_exit(int status) __attribute__((noreturn));
+
+/* 查询：句柄是否仍指向存活（READY/RUNNING）上下文。 */
+bool kernel_ctx_alive(kernel_ctx_t ctx);
+
+/* 退出状态查询；非 EXITED 返回 false。 */
+bool kernel_ctx_exit_status(kernel_ctx_t ctx, int *status);
+
+#endif
