@@ -1,6 +1,6 @@
 # 微内核迭代基线
 
-测量提交：`ab92690`（工作区未提交改动；镜像来自该报告中的临时目录，SHA-256 记录于 `build/kernel-baseline-report.txt`）。`tools/kernel-size.sh` 每次都会以固定配置 `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` 实际重建两个镜像到临时目录并测量，不复用旧产物；工作区改动会在报告里标明 `dirty`。`make check-size` 复核默认构建产物预算。
+测量提交：`ab92690`（工作区未提交改动；镜像来自该报告中的临时目录，产物 SHA-256 记录于 `build/kernel-baseline-report.txt`）。`tools/kernel-size.sh` 每次都会以固定配置 `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` 实际重建两个镜像到临时目录并测量，不复用旧产物；工作区改动会在报告里标明 `dirty`。**记录 SHA-256 只是把数字绑定到具体产物，不证明两次构建逐字节相同**；要声称可重现构建，需另行做两次独立构建并比较摘要。`make check-size` 复核默认构建产物预算。
 
 ## 源码
 

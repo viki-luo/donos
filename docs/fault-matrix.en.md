@@ -62,32 +62,71 @@ Every mechanism needs at least one rejected implementation:
 
 A mutant crash, segmentation fault or failing assertion is acceptable rejection evidence; the normal implementation must pass in full. Deleting a failing assertion is not a pass.
 
-## 6. Current status and evidence map (as of this commit)
+## 6. Status, ownership and evidence map (as of this commit)
 
-Items marked tested are rerunnable via `make check-all`; pending items must not be cited as passing.
+Statuses: `tested` (rerunnable via `make check-all`, every cited assertion verified in source), `partial`, `pending`, `hardware`. Evidence grades follow the definitions above; **E2 is claimed only where a committed mutation script exists**. A dangling citation in the previous revision (`tests/host/test_chains.c`, which does not exist) is corrected to the real locations.
 
-| Test ID | Status | Evidence |
-|---|---|---|
-| FM-DRIVER-REFUSE-01 | tested | tests/host/test_device.c::device refuse; E1+E2 |
-| FM-DRIVER-TIMEOUT-01 | pending | needs request/reply driver model and TIMEOUT receipt |
-| FM-DRIVER-LATE-REPLY-01 | pending | dependent on request sequence/generation discard |
-| FM-DRIVER-RESTART-01 | partial (replacement invalidation covered: tests/host/test_audit.c::stop-confirmation; restart baseline rebuild pending) | E1+E2 |
-| FM-ENCODER-LOSS-01 | tested | tests/host/test_device.c / test_wheel.c; E1+E2 |
-| FM-POSE-INVALID-01 | tested | tests/host/test_audit.c::pose; E1+E2 |
-| FM-FRAME-BROKEN-01 | tested | tests/host/test_device.c (broken frame suppresses dispatch); E1+E2 |
-| FM-FRAME-CYCLE-01 | tested | base/verify / tests/host/test_chains.c (cycle rejected); E1+E2 |
-| FM-COMMAND-WINDOW-01 | tested | base/verify self-test: acceptance window; E1 |
-| FM-TIMED-ZERO-REFUSED-01 | tested | tests/host/test_timed.c + tools/falsify-timed-motion.sh; E1+E2 |
-| FM-TIMED-FEEDBACK-LOSS-01 | tested | tests/host/test_timed.c + falsify; E1+E2 |
-| FM-TIMED-REPLACEMENT-01 | tested | tests/host/test_timed.c + tests/host/test_audit.c; E1+E2 |
-| FM-BRAIN-REPLACEMENT-01 | tested (host) | tests/host/test_handover.c + tools/falsify-p1-handover.sh; E1+E2 |
-| FM-BRAIN-INSTALL-FAIL-01 | tested (host) | tests/host/test_handover.c; E1+E2 |
-| FM-BRAIN-EXIT-01 / FM-BRAIN-READONLY-01 / FM-BRAIN-REVOKE-01 / FM-BRAIN-CRASH-01 | pending | require kernel context, capabilities, user mode |
-| FM-IPC-FULL-01 / FM-IPC-POINTER-01 | pending | require endpoints and checked copy-in/out |
-| FM-CONTEXT-RECYCLE-01 / FM-ADDRESS-SPACE-01 / FM-RESOURCE-LEAK-01 | pending | require contexts, address spaces and teardown |
-| FM-TIME-WRAP-01 | partial (some wrap paths in tests) | tests/host/test_timed.c; full wrap needs PR-02 timers |
+### 6.1 Status and evidence
 
-ABI layout and pure validation have automated evidence (`make check-abi`); pointer isolation, authority and isolation are runtime acceptance requiring PR-02 QEMU proof.
+| Test ID | Status | Current evidence | Target evidence | How to run / key assertions |
+|---|---|---|---|---|
+| FM-DRIVER-REFUSE-01 | tested | E1 (host) | E1+E2 | `make host-test`: test_device.c "driver failure is visible while feedback still succeeds", "the monitor distinguishes driver failure from feedback loss" |
+| FM-DRIVER-TIMEOUT-01 | pending | none | E1+E2 | Planned: request/reply driver model with a `TIMEOUT` receipt (C-05) |
+| FM-DRIVER-LATE-REPLY-01 | pending | none | E1+E2 | Planned: discard late replies by request sequence/device generation (C-05) |
+| FM-DRIVER-RESTART-01 | partial | E1+E2 (replacement path) | E1+E2 (restart path) | Covered: test_device.c "replacing a device clears feedback and receipts", "a reused slot does not inherit the previous device" + test_audit.c "the old stop confirmation does not survive the device change" + mutant `stop-timestamp-kept`; pending: sampling-baseline rebuild after a driver restart |
+| FM-ENCODER-LOSS-01 | tested | E1 (host) | E1+E2 | `make host-test`: test_device.c "failed feedback retains its timestamp but is not fresh", "missing feedback is not reported as current drift", "a failed sample keeps the last measured value" |
+| FM-POSE-INVALID-01 | tested | E1+E2 | E1+E2 | `make check-audit-fixes`: test_audit.c "a non-unit pose is not accepted as feedback" + mutant `pose-unvalidated` |
+| FM-FRAME-BROKEN-01 | tested | E1+E2 | E1+E2 | test_device.c "a broken ancestor suppresses stale device commands", "blocked dispatch is distinct from driver failure" + mutant `broken-frame-continues` (falsify-timed-motion.sh) |
+| FM-FRAME-CYCLE-01 | tested | E1 (target+host) | E1+E2 | Target self-test base/verify.c "a two-object cycle reports CYCLE"; host monitor/monitor_verify.c "a cycle is reported as RESOLVE, not silently ignored"; mutation script pending |
+| FM-COMMAND-WINDOW-01 | tested | E1 (target+host) | E1+E2 | base/verify.c "R2 the object keeps stepping after the window has passed", "an event exactly at its deadline is still accepted", "an event issued in the future is rejected", "a zero-length window is rejected", "a window that wraps the clock counter is rejected"; host test_abi.c mirrors the semantics structurally; an object-level window mutant is pending |
+| FM-TIMED-ZERO-REFUSED-01 | tested | E1+E2 | E1+E2 | `make check-timed-motion`: test_timed.c "driver refusal of zero is not reported as accepted or stopped" + mutant `accept-failed-zero` |
+| FM-TIMED-FEEDBACK-LOSS-01 | tested | E1+E2 | E1+E2 | test_timed.c "a failed sample resets the quiet hold", "the full hold must elapse again after recovery" + mutant `stale-feedback-stop` |
+| FM-TIMED-REPLACEMENT-01 | tested | E1+E2 | E1+E2 | test_timed.c "a new command interrupts the old task before dispatch", "replacing the device interrupts the active task", "the old deadline cannot zero the replacement command" + mutants `inherited-device-task`, `replacement-without-interrupt` |
+| FM-BRAIN-REPLACEMENT-01 | partial | E1 (host) + E2 (install-failure path) | E1+E2 incl. a first-cycle no-double-integration mutant | `make check-all` (handover mutants): test_handover.c "the new controller's first cycle sends nothing", "the swap itself does not touch the object" + mutant `uninstall-on-failure`; a dedicated no-double-integration mutant is pending |
+| FM-BRAIN-INSTALL-FAIL-01 | tested | E1+E2 | E1+E2 | test_handover.c "an invalid install is refused", "the previous controller survived the failed install", "a failed framed install preserves every controller field" + mutant `uninstall-on-failure` |
+| FM-BRAIN-EXIT-01 | pending | none | E1+E2 | Planned: kernel context lifecycle (C-01/C-02/C-04) |
+| FM-BRAIN-READONLY-01 | pending | none | E1+E2 | Planned: capability layer (C-04) |
+| FM-BRAIN-REVOKE-01 | pending | none | E1+E2 | Planned: capability revocation (C-04) |
+| FM-BRAIN-CRASH-01 | pending | none | E1+E2 | Planned: user-mode isolation with controlled exit (C-02) |
+| FM-IPC-FULL-01 | pending | none | E1+E2 | Planned: endpoint queues and backpressure (IPC stage after C-04) |
+| FM-IPC-POINTER-01 | pending | none | E1+E2 | Planned: checked copy-in/out and user-pointer validation (C-02) |
+| FM-CONTEXT-RECYCLE-01 | pending | none | E1+E2 | Planned: context generations (C-01) |
+| FM-ADDRESS-SPACE-01 | pending | none | E1+E2 | Planned: independent address spaces (C-02) |
+| FM-RESOURCE-LEAK-01 | pending | none | E1+E2 | Planned: resource teardown (C-02/C-03) |
+| FM-TIME-WRAP-01 | partial | E1+E2 (event-window wrap, task time rollback) | E1+E2 (wait/wake wrap) | Covered: base/verify.c "a window that wraps the clock counter is rejected" + test_timed.c "time rollback leaves the timed state untouched" + mutant `wrapped-deadline`; pending: endpoint-wait and timer-wake wrap paths (C-03) |
+
+ABI layout and pure validation have automated evidence (`make check-abi`: layout probes, 27 structural assertions, three mutants). **This proves layouts and pure functions only**; user-buffer isolation, authority, queueing and register preservation are runtime acceptance belonging to C-01/C-02 and later stages' QEMU evidence, not claimed by this commit.
+
+### 6.2 Ownership: detection / reporting / recovery
+
+"Recovery" names the party that decides the next action; it is not a promise of automatic recovery. Unimplemented layers are marked as planned.
+
+| Test ID | Detected by | Reported by | Recovery owner |
+|---|---|---|---|
+| FM-DRIVER-REFUSE-01 | Object (device receipt) | `object_device_status()`, monitor `MON_E_DISPATCH` | Brain (reads receipt and decides); preconfigured local policy without a brain |
+| FM-DRIVER-TIMEOUT-01 | Planned: request manager | Planned: `TIMEOUT` receipt | Planned: brain or local protection; timeout never implies physical rest |
+| FM-DRIVER-LATE-REPLY-01 | Planned: request sequence comparison | Planned: discard counter/event | Planned: request manager ignores the late reply |
+| FM-DRIVER-RESTART-01 | Object (device invalidation path) | Failed-sample receipt, `FEEDBACK` event | Brain or local protection; feedback baseline rebuilt by new samples |
+| FM-ENCODER-LOSS-01 | Object (failed-sample record) | `object_feedback_fresh()`=false, monitor | Brain stops closed-loop correction; object keeps history, never fabricates zero |
+| FM-POSE-INVALID-01 | Object (unit-quaternion check) | Whole sample `FAILED` | Brain or local protection; object keeps the previous measurement |
+| FM-FRAME-BROKEN-01 | Object (frame-chain check) | `BLOCKED_FRAME` receipt, monitor `MON_E_RESOLVE` | Execution suppresses old-frame dispatch; brain resumes after reframing |
+| FM-FRAME-CYCLE-01 | Object (resolution traversal record) | `OBJECT_RESOLVE_CYCLE`, monitor | Brain fixes the reference configuration; object refuses resolution, pose held |
+| FM-COMMAND-WINDOW-01 | Object (issue-time validation) | `MOTION_E_DEADLINE`/window rejection | Brain resubmits inside a window; accepted commands are not rolled back |
+| FM-TIMED-ZERO-REFUSED-01 | Object (timed expiry path) | Zero request and its failure recorded separately | Brain or local protection; stop confirmation stays unconfirmed |
+| FM-TIMED-FEEDBACK-LOSS-01 | Object (hold-timer interruption) | Confirmation paused, monitor | Object resets the hold; accumulation restarts after recovery |
+| FM-TIMED-REPLACEMENT-01 | Object (task binding check) | `OBJECT_TIMED_E_REPLACED`/`E_DEVICE` | Object interrupts the old task; the new command/device binds a new task |
+| FM-BRAIN-REPLACEMENT-01 | Control layer (install validation) | Install result and first-cycle behavior | New brain reads state directly; object state untouched |
+| FM-BRAIN-INSTALL-FAIL-01 | Control layer (local candidate init) | Install failure return | Control layer keeps the previous controller; object stays controlled |
+| FM-BRAIN-EXIT-01 | Planned: context lifecycle | Planned: exit event | Planned: kernel revokes future IPC authority; executor keeps accepted tasks |
+| FM-BRAIN-READONLY-01 | Planned: capability layer | Planned: `E_PERMISSION` | Planned: brain requests authority; object side unaffected |
+| FM-BRAIN-REVOKE-01 | Planned: capability layer | Planned: `E_PERMISSION` | Planned: grantor re-grants; accepted motion is not rolled back |
+| FM-BRAIN-CRASH-01 | Planned: page-fault/trap handling | Planned: controlled-exit event | Planned: kernel tears down that context; other contexts and the executor continue |
+| FM-IPC-FULL-01 | Planned: endpoint queue | Planned: `E_AGAIN` | Planned: sender retries or drops; object sequence never advances |
+| FM-IPC-POINTER-01 | Planned: copy-in validation | Planned: `E_INVAL` | Planned: caller fixes the buffer; kernel logic does not commit |
+| FM-CONTEXT-RECYCLE-01 | Planned: handle generation check | Planned: `E_DEAD` | Planned: caller reacquires the handle |
+| FM-ADDRESS-SPACE-01 | Planned: page-fault handling | Planned: contained fault event | Planned: kernel terminates the faulting context; target unchanged |
+| FM-RESOURCE-LEAK-01 | Planned: teardown path | Planned: reclamation statistics | Planned: kernel reclaims on the exit path |
+| FM-TIME-WRAP-01 | Every layer (overflow checks) | `E_OVERFLOW`/controlled fault | Caller handles the error; wrap is never treated as time regression |
 
 ## 7. Real-hardware supplement
 

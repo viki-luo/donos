@@ -62,32 +62,71 @@
 
 变异体崩溃、段错误或断言失败都可作为“缺陷被拒绝”的证据，但正常实现必须完整通过。不得删除失败断言后宣称通过。
 
-## 6. 当前实现状态与证据映射（截至本提交）
+## 6. 实现状态、责任分工与证据映射（截至本提交）
 
-标记为“已有验证”的单元均可由 `make check-all` 重跑；“待实现”不得引用为已通过。
+状态分四档：`已有验证`（可由 `make check-all` 重跑且断言已逐条核对）、`部分验证`（已有断言覆盖一部分场景）、`待实现`、`需硬件`。证据分级沿用开头定义；**E2 只在存在已提交的变异脚本时标注**。本表所有断言名均已在源码中核对；此前的悬空引用（`tests/host/test_chains.c`，不存在）已改为真实位置。
 
-| 测试 ID | 状态 | 证据 |
-|---|---|---|
-| FM-DRIVER-REFUSE-01 | 已有验证 | tests/host/test_device.c::device refuse；E1+E2 |
-| FM-DRIVER-TIMEOUT-01 | 待实现 | 需驱动请求/回复模型与 TIMEOUT 回执 |
-| FM-DRIVER-LATE-REPLY-01 | 待实现 | 依赖请求序号/世代丢弃逻辑 |
-| FM-DRIVER-RESTART-01 | 部分验证（换绑失效己覆盖：tests/host/test_audit.c::stop-confirmation；重启基线重建待实现） | E1+E2 |
-| FM-ENCODER-LOSS-01 | 已有验证 | tests/host/test_device.c / test_wheel.c；E1+E2 |
-| FM-POSE-INVALID-01 | 已有验证 | tests/host/test_audit.c::pose；E1+E2 |
-| FM-FRAME-BROKEN-01 | 已有验证 | tests/host/test_device.c（断链抑制下发）；E1+E2 |
-| FM-FRAME-CYCLE-01 | 已有验证 | tests/host/test_chains.c / base/verify（成环拒绝）；E1+E2 |
-| FM-COMMAND-WINDOW-01 | 已有验证 | base/verify 自检：受理窗口语义；E1 |
-| FM-TIMED-ZERO-REFUSED-01 | 已有验证 | tests/host/test_timed.c + tools/falsify-timed-motion.sh；E1+E2 |
-| FM-TIMED-FEEDBACK-LOSS-01 | 已有验证 | tests/host/test_timed.c + falsify；E1+E2 |
-| FM-TIMED-REPLACEMENT-01 | 已有验证 | tests/host/test_timed.c + tests/host/test_audit.c；E1+E2 |
-| FM-BRAIN-REPLACEMENT-01 | 已有验证（宿主） | tests/host/test_handover.c + tools/falsify-p1-handover.sh；E1+E2 |
-| FM-BRAIN-INSTALL-FAIL-01 | 已有验证（宿主） | tests/host/test_handover.c；E1+E2 |
-| FM-BRAIN-EXIT-01 / FM-BRAIN-READONLY-01 / FM-BRAIN-REVOKE-01 / FM-BRAIN-CRASH-01 | 待实现 | 需要内核上下文、能力与用户态 |
-| FM-IPC-FULL-01 / FM-IPC-POINTER-01 | 待实现 | 需要端点队列与受控 copy-in/out |
-| FM-CONTEXT-RECYCLE-01 / FM-ADDRESS-SPACE-01 / FM-RESOURCE-LEAK-01 | 待实现 | 需要上下文、地址空间与资源回收 |
-| FM-TIME-WRAP-01 | 部分验证（测试覆盖部分回绕路径） | tests/host/test_timed.c；完整回绕需 PR-02 定时器实现 |
+### 6.1 状态与证据
 
-ABI 结构与纯校验有自动化证据（`make check-abi`）；用户缓冲区隔离、权限与隔离属于运行时验收，须 PR-02 后在 QEMU 中证明。
+| 测试 ID | 状态 | 当前证据 | 目标证据 | 运行方式与关键断言 |
+|---|---|---|---|---|
+| FM-DRIVER-REFUSE-01 | 已有验证 | E1（宿主） | E1+E2 | `make host-test`：test_device.c「driver failure is visible while feedback still succeeds」「the monitor distinguishes driver failure from feedback loss」 |
+| FM-DRIVER-TIMEOUT-01 | 待实现 | 无 | E1+E2 | 计划：驱动请求/回复模型与 `TIMEOUT` 回执（C-05） |
+| FM-DRIVER-LATE-REPLY-01 | 待实现 | 无 | E1+E2 | 计划：按请求序号/设备世代丢弃迟到回复（C-05） |
+| FM-DRIVER-RESTART-01 | 部分验证 | E1+E2（更换路径） | E1+E2（重启路径） | 已覆盖：test_device.c「replacing a device clears feedback and receipts」「a reused slot does not inherit the previous device」+ test_audit.c「the old stop confirmation does not survive the device change」+ 变异 `stop-timestamp-kept`；待实现：驱动进程重启后的采样基准重建 |
+| FM-ENCODER-LOSS-01 | 已有验证 | E1（宿主） | E1+E2 | `make host-test`：test_device.c「failed feedback retains its timestamp but is not fresh」「missing feedback is not reported as current drift」「a failed sample keeps the last measured value」 |
+| FM-POSE-INVALID-01 | 已有验证 | E1+E2 | E1+E2 | `make check-audit-fixes`：test_audit.c「a non-unit pose is not accepted as feedback」+ 变异 `pose-unvalidated` |
+| FM-FRAME-BROKEN-01 | 已有验证 | E1+E2 | E1+E2 | test_device.c「a broken ancestor suppresses stale device commands」「blocked dispatch is distinct from driver failure」+ 变异 `broken-frame-continues`（falsify-timed-motion.sh） |
+| FM-FRAME-CYCLE-01 | 已有验证 | E1（目标+宿主） | E1+E2 | 目标自检 base/verify.c「a two-object cycle reports CYCLE」；宿主 monitor/monitor_verify.c「a cycle is reported as RESOLVE, not silently ignored」；变异脚本待补 |
+| FM-COMMAND-WINDOW-01 | 已有验证 | E1（目标+宿主） | E1+E2 | 目标自检 base/verify.c「R2 the object keeps stepping after the window has passed」「an event exactly at its deadline is still accepted」「an event issued in the future is rejected」「a zero-length window is rejected」「a window that wraps the clock counter is rejected」；宿主 test_abi.c 结构层同语义；窗口对象级变异待补 |
+| FM-TIMED-ZERO-REFUSED-01 | 已有验证 | E1+E2 | E1+E2 | `make check-timed-motion`：test_timed.c「driver refusal of zero is not reported as accepted or stopped」+ 变异 `accept-failed-zero` |
+| FM-TIMED-FEEDBACK-LOSS-01 | 已有验证 | E1+E2 | E1+E2 | test_timed.c「a failed sample resets the quiet hold」「the full hold must elapse again after recovery」+ 变异 `stale-feedback-stop` |
+| FM-TIMED-REPLACEMENT-01 | 已有验证 | E1+E2 | E1+E2 | test_timed.c「a new command interrupts the old task before dispatch」「replacing the device interrupts the active task」「the old deadline cannot zero the replacement command」+ 变异 `inherited-device-task`、`replacement-without-interrupt` |
+| FM-BRAIN-REPLACEMENT-01 | 部分验证 | E1（宿主）+E2（安装失败路径） | E1+E2（含首拍不重复积分的变异） | `make check-all`（handover 变异）：test_handover.c「the new controller's first cycle sends nothing」「the swap itself does not touch the object」+ 变异 `uninstall-on-failure`；「不重复积分」的专项变异待补 |
+| FM-BRAIN-INSTALL-FAIL-01 | 已有验证 | E1+E2 | E1+E2 | test_handover.c「an invalid install is refused」「the previous controller survived the failed install」「a failed framed install preserves every controller field」+ 变异 `uninstall-on-failure` |
+| FM-BRAIN-EXIT-01 | 待实现 | 无 | E1+E2 | 计划：内核上下文生命周期（C-01/C-02/C-04） |
+| FM-BRAIN-READONLY-01 | 待实现 | 无 | E1+E2 | 计划：能力权限层（C-04） |
+| FM-BRAIN-REVOKE-01 | 待实现 | 无 | E1+E2 | 计划：能力撤销（C-04） |
+| FM-BRAIN-CRASH-01 | 待实现 | 无 | E1+E2 | 计划：用户态隔离与受控退出（C-02） |
+| FM-IPC-FULL-01 | 待实现 | 无 | E1+E2 | 计划：端点队列与背压（C-04 后的 IPC 阶段） |
+| FM-IPC-POINTER-01 | 待实现 | 无 | E1+E2 | 计划：受控 copy-in/out 与用户指针校验（C-02） |
+| FM-CONTEXT-RECYCLE-01 | 待实现 | 无 | E1+E2 | 计划：上下文世代（C-01） |
+| FM-ADDRESS-SPACE-01 | 待实现 | 无 | E1+E2 | 计划：独立地址空间（C-02） |
+| FM-RESOURCE-LEAK-01 | 待实现 | 无 | E1+E2 | 计划：资源回收（C-02/C-03） |
+| FM-TIME-WRAP-01 | 部分验证 | E1+E2（事件窗口回绕、任务时间回退） | E1+E2（等待/唤醒回绕） | 已覆盖：base/verify.c「a window that wraps the clock counter is rejected」+ test_timed.c「time rollback leaves the timed state untouched」+ 变异 `wrapped-deadline`；待实现：端点等待与定时器唤醒的回绕路径（C-03） |
+
+ABI 结构与纯校验的自动化证据见 `make check-abi`（布局探针、27 项结构断言、三个变异）。**这些只证明布局与纯函数校验**；用户缓冲区隔离、权限、排队与寄存器保存是运行时验收，属于 C-01/C-02 及后续阶段的 QEMU 证据，不在本提交宣称。
+
+### 6.2 责任分工：发现 / 报告 / 恢复
+
+「恢复」指决定后续动作的责任方，不是系统自动恢复的承诺；未实现层标注计划归属。
+
+| 测试 ID | 发现者 | 报告者 | 恢复责任方 |
+|---|---|---|---|
+| FM-DRIVER-REFUSE-01 | 物件（设备回执） | `object_device_status()`、监视器 `MON_E_DISPATCH` | 大脑（读回执后决策）；无大脑时按预配置本地策略 |
+| FM-DRIVER-TIMEOUT-01 | 计划：请求管理机制 | 计划：`TIMEOUT` 回执 | 计划：大脑或本地保护；不得由超时推断物理停止 |
+| FM-DRIVER-LATE-REPLY-01 | 计划：请求序号比对 | 计划：丢弃计数/事件 | 计划：请求管理机制忽略迟到回复 |
+| FM-DRIVER-RESTART-01 | 物件（设备失效路径） | 采样失败回执、`FEEDBACK` 事件 | 大脑或本地保护；反馈基准由重新采样建立 |
+| FM-ENCODER-LOSS-01 | 物件（采样失败记录） | `object_feedback_fresh()`=false、监视器 | 大脑停止闭环纠偏；物件保留历史值不伪造零速 |
+| FM-POSE-INVALID-01 | 物件（单位四元数校验） | 整次采样 `FAILED` | 大脑或本地保护；物件保留上一份实测 |
+| FM-FRAME-BROKEN-01 | 物件（参照链校验） | `BLOCKED_FRAME` 回执、监视器 `MON_E_RESOLVE` | 执行层抑制旧参照下发；大脑显式改参照后恢复 |
+| FM-FRAME-CYCLE-01 | 物件（解算遍历记录） | `OBJECT_RESOLVE_CYCLE`、监视器 | 大脑修复参照配置；物件拒绝解算、位置保持 |
+| FM-COMMAND-WINDOW-01 | 物件（受理时刻校验） | `MOTION_E_DEADLINE`/窗口拒绝 | 大脑在窗口内重新提交；已受理命令不回滚 |
+| FM-TIMED-ZERO-REFUSED-01 | 物件（定时任务到期路径） | 零速请求与失败分别记录 | 大脑或本地保护；停止确认保持未确认 |
+| FM-TIMED-FEEDBACK-LOSS-01 | 物件（保持计时中断） | 停止确认暂停、监视器 | 物件重置保持计时；恢复后重新累计 |
+| FM-TIMED-REPLACEMENT-01 | 物件（任务绑定校验） | `OBJECT_TIMED_E_REPLACED`/`E_DEVICE` | 物件中断旧任务；新命令/新设备绑定新任务 |
+| FM-BRAIN-REPLACEMENT-01 | 控制层（安装校验） | 安装结果与首拍行为 | 新大脑读取现场；物件状态不被触碰 |
+| FM-BRAIN-INSTALL-FAIL-01 | 控制层（本地候选初始化） | 安装失败返回值 | 控制层保留原控制器；物件继续受原控制 |
+| FM-BRAIN-EXIT-01 | 计划：上下文生命周期 | 计划：退出事件 | 计划：内核撤销未来 IPC 权限；执行服务保留既定任务 |
+| FM-BRAIN-READONLY-01 | 计划：能力权限层 | 计划：`E_PERMISSION` | 计划：大脑申请授权；物件侧不受影响 |
+| FM-BRAIN-REVOKE-01 | 计划：能力权限层 | 计划：`E_PERMISSION` | 计划：授权方重新授予；已受理运动不回滚 |
+| FM-BRAIN-CRASH-01 | 计划：页错误/异常处理 | 计划：受控退出事件 | 计划：内核回收该上下文；其他上下文与执行服务继续 |
+| FM-IPC-FULL-01 | 计划：端点队列 | 计划：`E_AGAIN` | 计划：发送方重试或放弃；物件命令序号不推进 |
+| FM-IPC-POINTER-01 | 计划：copy-in 校验 | 计划：`E_INVAL` | 计划：调用者修正缓冲区；内核逻辑不提交 |
+| FM-CONTEXT-RECYCLE-01 | 计划：句柄世代校验 | 计划：`E_DEAD` | 计划：调用者重新获取句柄 |
+| FM-ADDRESS-SPACE-01 | 计划：页错误处理 | 计划：受控页故障事件 | 计划：内核终止故障上下文；目标空间不变 |
+| FM-RESOURCE-LEAK-01 | 计划：资源回收路径 | 计划：回收统计 | 计划：内核在退出路径统一回收 |
+| FM-TIME-WRAP-01 | 各层（溢出检查） | `E_OVERFLOW`/受控故障 | 调用者按错误处理；不得把回绕当时间回退 |
 
 ## 7. 真实硬件补充
 

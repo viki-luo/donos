@@ -909,6 +909,10 @@ check-timed-motion:
 check-audit-fixes:
 	@bash tools/falsify-audit-fixes.sh
 
+# 全量门禁包含独立基线测量：kernel-size 以固定配置在临时目录重建两个
+# 发布镜像并记录产物 SHA-256，CI 里可核对「同一提交确实重新构建」，
+# 构建失败或镜像缺失都会让门禁失败，不会静默复用旧产物。
 check-all: check bench-latency check-size check-slim check-brain-variants check-drivers \
-           host-test fuzz sanitize check-release check-timed-motion check-audit-fixes
+           host-test fuzz sanitize check-release check-timed-motion check-audit-fixes \
+           kernel-size
 	@echo "=== 全部门禁通过 / all gates passed ==="

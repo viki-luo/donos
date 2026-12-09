@@ -1,6 +1,6 @@
 # Microkernel iteration baseline
 
-Measured at commit `ab92690` (working tree may be dirty; see the report). `tools/kernel-size.sh` always rebuilds both images into a temporary directory with fixed configuration `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` and never reuses old artifacts; the report (`build/kernel-baseline-report.txt`) records commit, dirty state, toolchain versions and image SHA-256. `make check-size` rechecks the default build budgets.
+Measured at commit `ab92690` (working tree may be dirty; see the report). `tools/kernel-size.sh` always rebuilds both images into a temporary directory with fixed configuration `SELFTEST=0 BRAIN=minimal DRIVERS=none FAULT_TEST= BOOT_TRACE=` and never reuses old artifacts; the report (`build/kernel-baseline-report.txt`) records commit, dirty state, toolchain versions and each image's SHA-256. **Recording a digest binds a number to an artifact; it does not prove two builds are byte-identical** — a reproducible-build claim would require two independent builds with compared digests. `make check-size` rechecks the default build budgets.
 
 ## Source
 
