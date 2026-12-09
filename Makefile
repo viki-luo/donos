@@ -372,7 +372,8 @@ check-symbols:
 check-docs:
 	@set -e; \
 	for pair in design conformance assessment boot device-feedback hardware-bench \
-		kernel-architecture syscall-abi fault-matrix kernel-baseline; do \
+		kernel-architecture syscall-abi fault-matrix kernel-baseline \
+		executor-contract; do \
 		test -f docs/$$pair.md || { echo "缺少 docs/$$pair.md"; exit 1; }; \
 		test -f docs/$$pair.en.md || { echo "缺少 docs/$$pair.en.md"; exit 1; }; \
 	done; \

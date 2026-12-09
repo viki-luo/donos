@@ -25,6 +25,7 @@ mandatory; see [docs/CONTRIBUTING.md](CONTRIBUTING.md).*
 | 查阅系统调用 ABI | [syscall-abi.md](syscall-abi.md) | [syscall-abi.en.md](syscall-abi.en.md) |
 | 查阅故障与证据矩阵 | [fault-matrix.md](fault-matrix.md) | [fault-matrix.en.md](fault-matrix.en.md) |
 | 查看微内核迭代基线 | [kernel-baseline.md](kernel-baseline.md) | [kernel-baseline.en.md](kernel-baseline.en.md) |
+| 理解神经独立执行契约 | [executor-contract.md](executor-contract.md) | [executor-contract.en.md](executor-contract.en.md) |
 | 参与贡献 | [CONTRIBUTING.md](CONTRIBUTING.md) | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 看改了什么 | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | 报告安全问题 | [../SECURITY.md](../SECURITY.md) | [../SECURITY.md](../SECURITY.md) |
