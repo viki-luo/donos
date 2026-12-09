@@ -274,6 +274,12 @@ unsigned kernel_verify(void)
               kernel_ctx_create(ctx_entry_return, 0, stacks[KERNEL_CONTEXT_MAX],
                                 sizeof stacks[KERNEL_CONTEXT_MAX]) == 0);
 
+        /*
+         * 清理自检创建的物件：它们的周期与 bench 的 endurance 调度不同，
+         * 留在表里会让「每个调度步都执行」的断言失真。
+         */
+        object_unplug(probe);
+
 #if DONOS_C01_HAS_SYSCALL
         const kernel_syscall_stats_t *st = kernel_syscall_stats();
         arch_puts("  note syscall calls = ");

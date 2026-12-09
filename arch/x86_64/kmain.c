@@ -127,6 +127,14 @@ void kernel_main(u32 magic, u32 info)
         base_verify();
 
         /*
+         * C-01：系统调用入口与执行上下文。
+         * 放在基准之前：它只依赖 IDT 与时钟（都已就绪），不依赖基准
+         * 推进的时间轴；而基准+监视器在慢速 CI 上可能耗尽 60 s 窗口，
+         * 把排在最后的自检截断在日志之外。
+         */
+        kernel_verify();
+
+        /*
          * 可选的故障注入：make FAULT_TEST=1
          *
          * 碰一段恒等映射之外的内存，触发页错误，用来验证异常处理器
@@ -165,9 +173,6 @@ void kernel_main(u32 magic, u32 info)
          */
 #if DONOS_SELFTEST
         monitor_verify();
-
-        /* C-01：系统调用入口与执行上下文（IDT 已装、时钟已起） */
-        kernel_verify();
 #endif
 
         /*

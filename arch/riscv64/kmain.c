@@ -96,6 +96,13 @@ void kernel_main(u64 hartid, u64 dtb)
         arch_irq_enable();
 
 #if DONOS_SELFTEST
+        /*
+         * C-01：执行上下文自检。需 trap 向量已安装、时钟已起（上文已做）。
+         * 放在基准之前：慢速 CI 上基准+监视器可能耗尽 60 s 窗口，
+         * 把排在最后的自检截断在日志之外。
+         */
+        kernel_verify();
+
         /* 测量：原语代价、参照链代价、最坏节拍占用、压力行为 */
         bench_run();
 
@@ -104,9 +111,6 @@ void kernel_main(u64 hartid, u64 dtb)
 
         /* 基座之外的监视器：只观察、不干预 */
         monitor_verify();
-
-        /* C-01：系统调用入口与执行上下文（需 trap 向量已安装、时钟已起） */
-        kernel_verify();
 #endif
 
         /*
