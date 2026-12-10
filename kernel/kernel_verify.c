@@ -44,41 +44,20 @@ static void check(const char *what, bool ok)
 static uint64_t probe_rbx, probe_rbp, probe_r12, probe_r13, probe_r14, probe_r15;
 
 /*
- * 把魔数放进全部 ABI 保留寄存器，执行 int 0x80，再读回。
- * 所有寄存器都用显式命名变量，不依赖编译器分配；nr 经内存传入。
- * 返回值经 rax 带回（"+r"），其它寄存器经全局变量读回。
+ * 探针在纯汇编里完成（见 arch/x86_64/syscall_probe.asm）：它保存并
+ * 恢复全部 callee-saved 寄存器，不让魔数泄漏到调用者。
+ * 曾经把 rbx/rbp/r12..r15 声明为 C 内联汇编的 clobber —— 这依赖编译器
+ * 是否在序言保存它们：clang 23 恰好保存，clang 18 不保存，于是魔数 rbp
+ * 在随后的 kernel_ctx_switch 里被当栈帧指针解引用，触发 #GP。
  */
+int64_t kernel_syscall_probe(uint64_t nr, uint64_t *rbx, uint64_t *rbp,
+                             uint64_t *r12, uint64_t *r13, uint64_t *r14,
+                             uint64_t *r15);
+
 static int64_t syscall_with_probe(uint64_t nr)
 {
-        register uint64_t rax __asm__("rax") = nr;
-        register uint64_t rdi __asm__("rdi") = 0;
-        register uint64_t rsi __asm__("rsi") = 0;
-        register uint64_t rdx __asm__("rdx") = 0;
-        register uint64_t rcx __asm__("rcx") = 0;
-        register uint64_t r8  __asm__("r8")  = 0;
-        register uint64_t r9  __asm__("r9")  = 0;
-        __asm__ volatile(
-                "movabsq $0x1111111111111111, %%rbx\n\t"
-                "movabsq $0x2222222222222222, %%rbp\n\t"
-                "movabsq $0x3333333333333333, %%r12\n\t"
-                "movabsq $0x4444444444444444, %%r13\n\t"
-                "movabsq $0x5555555555555555, %%r14\n\t"
-                "movabsq $0x6666666666666666, %%r15\n\t"
-                "int    $0x80\n\t"
-                "movq   %%rbx, %[rbx]\n\t"
-                "movq   %%rbp, %[rbp]\n\t"
-                "movq   %%r12, %[r12]\n\t"
-                "movq   %%r13, %[r13]\n\t"
-                "movq   %%r14, %[r14]\n\t"
-                "movq   %%r15, %[r15]\n\t"
-                : [rbx] "=m"(probe_rbx), [rbp] "=m"(probe_rbp),
-                  [r12] "=m"(probe_r12), [r13] "=m"(probe_r13),
-                  [r14] "=m"(probe_r14), [r15] "=m"(probe_r15),
-                  "+r"(rax), "+r"(rdi), "+r"(rsi), "+r"(rdx),
-                  "+r"(rcx), "+r"(r8), "+r"(r9)
-                :
-                : "r11", "memory", "rbx", "rbp", "r12", "r13", "r14", "r15");
-        return (int64_t)rax;
+        return kernel_syscall_probe(nr, &probe_rbx, &probe_rbp, &probe_r12,
+                                    &probe_r13, &probe_r14, &probe_r15);
 }
 #elif defined(__riscv)
 static uint64_t probe_s0, probe_s1, probe_s2, probe_s3;
@@ -246,6 +225,10 @@ unsigned kernel_verify(void)
         kernel_ctx_t b = kernel_ctx_create(ctx_entry_return, (void *)0x5678,
                                            stack_b, sizeof stack_b);
         check("a returning context is created", b != 0);
+        /* 与 b 的栈区间重叠的创建必须被拒绝（b 此刻仍为 READY） */
+        check("an overlapping stack is rejected",
+              kernel_ctx_create(ctx_entry_return, 0, (uint8_t *)stack_b + 64,
+                                sizeof stack_b - 64) == 0);
         ctx_ran = 0;
         kernel_ctx_switch(b);
         check("the returning context ran", ctx_ran == 2);

@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * kernel/context.h — 执行上下文：保存/恢复与世代句柄
+ * kernel/context.h — 执行上下文：保存/恢复与句柄
  *
  * 契约（docs/executor-contract.md §5 C-01）：
  *   - 上下文退出路径不得触碰物件表；
- *   - ctx 句柄单调不复用（世代耗尽退休）；
+ *   - ctx 句柄全局单调、绝不复用（计数器耗尽则拒绝创建，永不回绕）；
+ *   - 创建拒绝栈区间回绕与与存活上下文的栈区间重叠；
  *   - 切换只保存/恢复寄存器，不理解运动。
  *
  * 这是机制层，不是运动基座：base/ 不感知进程。
@@ -42,13 +43,13 @@ typedef enum {
         KERNEL_CTX_READY,
         KERNEL_CTX_RUNNING,
         KERNEL_CTX_EXITED,
-        KERNEL_CTX_RETIRED,     /* 世代耗尽，槽位永久退休 */
+        KERNEL_CTX_RETIRED,     /* 计数器耗尽：迁移保留值，当前实现统一拒绝创建 */
 } kernel_ctx_state_t;
 
 typedef struct {
         kernel_ctx_state_t state;
-        uint64_t generation;    /* 从 1 起；到 UINT64_MAX 后退休 */
-        uint64_t id;            /* 完整句柄 = generation（v1 简化：generation 即 id） */
+        uint64_t generation;    /* 创建序号（调试/审计用） */
+        uint64_t id;            /* 全局句柄：单调递增，永不复用 */
         kernel_ctx_entry_t entry;
         void *arg;
         kernel_ctx_regs_t regs;

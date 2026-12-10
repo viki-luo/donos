@@ -157,7 +157,7 @@ SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c \
                    arch/x86_64/mmu.c arch/x86_64/mmu_verify.c \
                    kernel/kernel_verify.c
-SELFTEST_ONLY_PROBE := arch/x86_64/mmu_probe.asm
+SELFTEST_ONLY_PROBE := arch/x86_64/mmu_probe.asm arch/x86_64/syscall_probe.asm
 else
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c arch/riscv64/mmu_verify.c \
@@ -175,7 +175,7 @@ C_SRCS := $(filter-out $(SELFTEST_ONLY_C), \
             $(wildcard arch/$(ARCH)/*.c))
 
 # x86_64 用 nasm（.asm）；riscv64 用 clang 汇编（.S）
-ASM_SRCS := $(filter-out arch/$(ARCH)/mmu_probe.asm, \
+ASM_SRCS := $(filter-out arch/$(ARCH)/mmu_probe.asm arch/$(ARCH)/syscall_probe.asm, \
               $(wildcard arch/$(ARCH)/*.asm))
 S_SRCS   := $(filter-out arch/$(ARCH)/mmu_probe.S, \
               $(wildcard arch/$(ARCH)/*.S))
