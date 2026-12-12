@@ -219,6 +219,14 @@ void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
                 arch_puts("\n!! user context fault — terminating the context\n");
                 arch_puts("   vector = ");
                 arch_putdec(vector);
+                arch_puts("\n   error  = 0x");
+                arch_puthex32((u32)error);
+                arch_puts("\n   rip    = 0x");
+                arch_puthex64(*saved_rip);
+                if (vector == 14) {
+                        arch_puts("\n   cr2    = 0x");
+                        arch_puthex64(cr2);
+                }
                 arch_puts("\n");
                 /* 切换到内核地址空间与引导栈，不再回到故障上下文。 */
                 kernel_ctx_exit(128 + (int)vector);

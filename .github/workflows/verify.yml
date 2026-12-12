@@ -63,7 +63,7 @@ jobs:
             for log in $(ls build/bench-*.log build/release-*.log 2>/dev/null | sort -r); do
               [ -f "$log" ] || continue
               echo "::error::--- $log ---"
-              grep -aE '^  FAIL|note user exit statuses|kernel failures =' "$log" \
+              grep -aE '^  FAIL|note user exit statuses|kernel failures =|!! |cr2|error  =|rip    =' "$log" \
                 | tr -d '\r' | while IFS= read -r line; do
                 echo "::error::$line"
               done
