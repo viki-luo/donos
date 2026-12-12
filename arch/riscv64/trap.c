@@ -9,10 +9,13 @@
  * 中断的代码。基座与执行层都不知道中断的存在。
  */
 #include "arch.h"
+#include "../../kernel/include/context.h"
 #include "../../kernel/include/syscall.h"
 
 /* C-02：用户上下文受控退出。 */
 extern void kernel_ctx_exit(int status) __attribute__((noreturn));
+/* R1（K-07）：故障归因需要上下文身份。 */
+extern kernel_ctx_t kernel_ctx_current(void);
 
 /*
  * 定时器必须通过 SBI 调用设置，不能直接写 CLINT 的 mtimecmp。
@@ -280,11 +283,37 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
 
                 __asm__ volatile("csrr %0, sstatus" : "=r"(sstatus));
                 if ((sstatus & 0x100ULL) == 0) {
+                        /*
+                         * R1（K-07）：与 x86_64 同一套归因字段 ——
+                         * 上下文、故障类型、PC、地址。少了「上下文」，
+                         * 多个用户上下文并存时就无法从日志判断是谁崩的。
+                         */
                         arch_puts("\n!! user context fault — terminating the context\n");
-                        arch_puts("   scause = ");
+                        arch_puts("   ctx    = ");
+                        arch_putdec(kernel_ctx_current());
+                        arch_puts("\n   scause = ");
                         arch_putdec(scause);
+                        arch_puts("\n   sepc   = 0x");
+                        arch_puthex64(sepc);
+                        arch_puts("\n   stval  = 0x");
+                        arch_puthex64(stval);
                         arch_puts("\n");
                         kernel_ctx_exit(128 + (int)scause);
+                }
+                if ((sstatus & 0x100ULL) != 0) {
+                        /*
+                         * R1（K-07）：S 态异常是内核自身缺陷，必须与
+                         * 用户故障分开标记，否则「内核写坏自己」会被
+                         * 记成一次普通用户崩溃。
+                         */
+                        arch_puts("\n!! kernel-mode exception (not a user fault)\n");
+                        arch_puts("   ctx    = ");
+                        arch_putdec(kernel_ctx_current());
+                        arch_puts("   scause = ");
+                        arch_putdec(scause);
+                        arch_puts("   sepc   = 0x");
+                        arch_puthex64(sepc);
+                        arch_puts("\n");
                 }
         }
 

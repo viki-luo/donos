@@ -72,6 +72,10 @@ static const u8 CODE_U_WRITE[] = {
 #endif
 #if defined(__x86_64__) || defined(__riscv)
 static u8 ustack[3][4096] __attribute__((aligned(16)));
+/* L-06 专用：u4/u5 各自占着一块从未退出的栈，压力测试必须用
+ * 独立缓冲区，否则 stack_range_ok 正确判定「与存活上下文重叠」
+ * 而拒绝 —— 那是测试自己踩自己，不是内核缺陷。 */
+static u8 ustack_life[4096] __attribute__((aligned(16)));
 
 #if defined(__x86_64__)
 /*
@@ -535,6 +539,101 @@ unsigned kernel_verify(void)
                         if (u4)
                                 check("the recycled context is alive and switchable",
                                       kernel_ctx_alive(u4));
+                }
+
+                /*
+                 * R1（K-05）：参数必须离线拒绝，不能本可拒绝的参数
+                 * 变成一次受控崩溃。逐一覆盖入口越界、栈越界、
+                 * 栈未对齐、以及空参数四类。
+                 */
+                check("a user entry outside the code page is refused",
+                      kernel_ctx_create_user(KERNEL_USER_CODE_VA + 0x1000,
+                                            KERNEL_USER_STACK_TOP,
+                                            ustack[0], sizeof ustack[0]) == 0);
+                check("a user entry before the code page is refused",
+                      kernel_ctx_create_user(KERNEL_USER_CODE_VA - 0x1000,
+                                            KERNEL_USER_STACK_TOP,
+                                            ustack[0], sizeof ustack[0]) == 0);
+                check("a user stack outside the stack page is refused",
+                      kernel_ctx_create_user(KERNEL_USER_CODE_VA,
+                                            KERNEL_USER_STACK_TOP + 0x1000,
+                                            ustack[0], sizeof ustack[0]) == 0);
+                check("a misaligned user stack is refused",
+                      kernel_ctx_create_user(KERNEL_USER_CODE_VA,
+                                            KERNEL_USER_STACK_TOP - 8,
+                                            ustack[0], sizeof ustack[0]) == 0);
+                check("a zero user entry is refused",
+                      kernel_ctx_create_user(0, KERNEL_USER_STACK_TOP,
+                                            ustack[0], sizeof ustack[0]) == 0);
+
+                /*
+                 * 拒绝一批之后，可用槽位必须没被消耗 —— 否则
+                 * 「拒绝」本身就是一种资源泄漏。
+                 */
+                {
+                        kernel_ctx_t u5 = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack[1], sizeof ustack[1]);
+
+                        check("refused creations did not leak a user slot",
+                              u5 != 0);
+                }
+
+                /*
+                 * R1（L-06）：生命周期压力测试。
+                 *
+                 * 反复「创建 → 运行 → 退出」成千轮，每一轮都必须成功 ——
+                 * 这正是「大脑反复重启/替换」在真实部署里的形态。只跑
+                 * 三四次的测试无法发现累积性泄漏：槽位不归还、句柄计数
+                 * 走满、栈或帧没有清零，全都会在几千轮后才现形。
+                 *
+                 * 轮数上限同时是防御：万一哪一轮开始失败，自检在这里
+                 * 报出来，不会无限循环。
+                 */
+                {
+                        unsigned rounds;
+                        unsigned failed_at = 0;
+                        kernel_ctx_t last = 0;
+
+                        for (rounds = 0; rounds < 2000u; rounds++) {
+                                kernel_ctx_t u = kernel_ctx_create_user(
+                                        KERNEL_USER_CODE_VA,
+                                        KERNEL_USER_STACK_TOP,
+                                        ustack_life, sizeof ustack_life);
+                                void *code;
+                                unsigned k;
+
+                                if (u == 0) {
+                                        failed_at = rounds + 1;
+                                        break;
+                                }
+                                /*
+                                 * 每轮跑一段「立即 sys_exit(0)」的用户程序。
+                                 * 复用 L-03 清零后的空页会让第一条指令变成 0x00
+                                 * —— 那是非法指令，每轮都触发一次 #UD 并打印
+                                 * 完整故障现场：既把自检拖到跑不完，也不是
+                                 * 「运行一轮」应有的语义。
+                                 */
+                                code = arch_user_frame(
+                                        (unsigned)kernel_ctx_inspect(u)->priv, 0);
+                                if (code) {
+                                        for (k = 0; k < sizeof CODE_U_NOSYS; k++)
+                                                ((u8 *)code)[k] = CODE_U_NOSYS[k];
+                                }
+                                kernel_ctx_switch(u);
+                                last = u;
+                        }
+                        if (failed_at == 0)
+                                check("2000 create/run/exit rounds all succeeded",
+                                      true);
+                        else
+                                check("2000 create/run/exit rounds all succeeded",
+                                      false);
+                        arch_puts("  note lifecycle rounds: ");
+                        arch_putdec(failed_at ? failed_at - 1 : 2000);
+                        arch_puts(", last handle ");
+                        arch_putdec(last);
+                        arch_puts("\n");
                 }
         }
 #endif

@@ -16,6 +16,25 @@
 #define KERNEL_USER_CODE_VA   0x0000000000400000ULL
 #define KERNEL_USER_STACK_VA  0x0000000000401000ULL
 #define KERNEL_USER_STACK_TOP (KERNEL_USER_STACK_VA + 0x1000ULL)
+#define KERNEL_USER_PAGE      0x1000ULL
+
+/* R1（K-05）：入口/栈是否落在用户可映射区域内（越界即拒绝创建）。 */
+static inline int kernel_user_addr_in_code(uint64_t va)
+{
+        return va >= KERNEL_USER_CODE_VA &&
+               va < KERNEL_USER_CODE_VA + KERNEL_USER_PAGE;
+}
+
+/*
+ * 注意上界是**闭区间**：用户栈向下增长，初始 SP 就等于栈顶
+ * KERNEL_USER_STACK_TOP 本身。把它当成开区间上界会把合法初值
+ * 一起拒掉 —— 那是把「正确的参数」判成非法。
+ */
+static inline int kernel_user_addr_in_stack(uint64_t va)
+{
+        return va >= KERNEL_USER_STACK_VA &&
+               va <= KERNEL_USER_STACK_TOP;
+}
 
 /* 返回 frame 的恒等映射地址（内核写用户镜像用）；which: 0=code, 1=stack */
 void *arch_user_frame(unsigned slot, unsigned which);

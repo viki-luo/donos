@@ -10,6 +10,7 @@
  * 基座只负责把运动事件交给物件，此后物件按自己的节拍继续运动。
  */
 #include "arch.h"
+#include "../../kernel/include/context.h"
 
 /* ------------------------------------------------------------------ */
 /* IDT                                                                 */
@@ -231,14 +232,24 @@ bool arch_fault_result(u64 *error, u64 *rip, u64 *cr2)
 
 /* C-02：用户上下文发生异常 → 受控终止，内核与其他上下文继续。 */
 extern void kernel_ctx_exit(int status) __attribute__((noreturn));
+extern kernel_ctx_t kernel_ctx_current(void);
 
 void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
 {
-        u64 cs = ((const u64 *)saved_rip)[1];   /* RIP 之后即 CS */
+        u64 cs = ((const u64 *)saved_rip)[1];   /* RIP 之後即 CS */
 
         if (vector < 32 && (cs & 3u) == 3) {
+                /*
+                 * R1（K-07）：故障归因记录。
+                 * 「哪个上下文、什么故障、哪条指令、碰到哪个地址」
+                 * 四项齐了才能判定责任方：前两项区分用户错误与内核
+                 * 缺陷，后两项是复现与定位的依据。缺任何一项，
+                 * 「用户错误」与「内核自己坏了」在日志里无法区分。
+                 */
                 arch_puts("\n!! user context fault — terminating the context\n");
-                arch_puts("   vector = ");
+                arch_puts("   ctx    = ");
+                arch_putdec(kernel_ctx_current());
+                arch_puts("\n   vector = ");
                 arch_putdec(vector);
                 arch_puts("\n   error  = 0x");
                 arch_puthex32((u32)error);
@@ -251,6 +262,25 @@ void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
                 arch_puts("\n");
                 /* 切换到内核地址空间与引导栈，不再回到故障上下文。 */
                 kernel_ctx_exit(128 + (int)vector);
+        }
+
+        if (vector < 32 && (cs & 3u) != 3) {
+                /*
+                 * R1（K-07）：CPL0 异常是内核自身的缺陷，与用户错误
+                 * 完全不同类。旧路径把它们和用户故障混在一起处理，
+                 * 于是「内核写坏自己」会被记成一次普通的用户崩溃。
+                 * 这里显式标记，停机前先把责任方写进日志。
+                 */
+                arch_puts("\n!! kernel-mode exception (not a user fault)\n");
+                arch_puts("   ctx    = ");
+                arch_putdec(kernel_ctx_current());
+                arch_puts("   vector = ");
+                arch_putdec(vector);
+                arch_puts("   error  = 0x");
+                arch_puthex32((u32)error);
+                arch_puts("\n   rip    = 0x");
+                arch_puthex64(*saved_rip);
+                arch_puts("\n");
         }
 
         if (vector == 14 && expected_fault.armed) {

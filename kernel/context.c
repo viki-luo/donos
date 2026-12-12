@@ -8,6 +8,7 @@
  * 退出路径只改上下文表，不触碰 base/ 或 object 表（契约 §5 C-01）。
  */
 #include "context.h"
+#include "user.h"
 
 #include <stddef.h>
 
@@ -28,6 +29,7 @@ extern void arch_ctx_enter(kernel_context_t *next);
 extern bool arch_user_ctx_setup(kernel_context_t *c);
 extern void arch_user_ctx_free(kernel_context_t *c);
 extern void arch_int_set(uint64_t on);
+extern uint64_t arch_int_state(void);
 
 /*
  * 全局单调句柄计数器，从 1 起。按槽位各自计数会让同时存活的上下文
@@ -170,8 +172,17 @@ kernel_ctx_t kernel_ctx_create_user(uint64_t user_rip, uint64_t user_rsp,
 
         if (!initialised || user_rip == 0 || user_rsp == 0)
                 return 0;
-        /* 用户地址必须是低半规范地址（48 位）。 */
-        if ((user_rip >> 47) != 0 || (user_rsp >> 47) != 0)
+        /*
+         * R1（K-05）：入口必须落在唯一的用户代码页内，栈必须落在
+         * 用户栈页内。只检查「低半规范地址」不够 —— 那会放进
+         * 0x0..0x3FFFFF 或 0x402000.. 的地址，而它们在任何用户
+         * 页表里都不可映射，切入后第一条指令就页故障，
+         * 把一个「本可离线拒绝的参数错误」变成一次受控崩溃。
+         * 16 字节对齐：SysV/RISC-V 调用约定都要求入口处栈对齐。
+         */
+        if (!kernel_user_addr_in_code(user_rip))
+                return 0;
+        if (!kernel_user_addr_in_stack(user_rsp) || (user_rsp & 15u))
                 return 0;
         /* 栈区间不得回绕绕回低地址 */
         if (!kstack_base ||
@@ -257,11 +268,30 @@ bool kernel_ctx_switch(kernel_ctx_t ctx)
         if (prev == next)
                 return true;
 
+        /*
+         * R1（K-06）：切换临界区。
+         *
+         * current / 状态位 / CR3(satp) / TSS.RSP0(sscratch) 是一组
+         * 必须原子换手的字段；timer 中断若在这里插入，ISR 会看到
+         * 「current 已指向新上下文、而 CR3 还是旧上下文」的中间态 ——
+         * 于是用新上下文的栈指针跑在旧地址空间上。单核且无锁的
+         * 设计下，唯一的解法是把这半边窗口关中断。
+         *
+         * 恢复的是「被切换走那个上下文原有的中断状态」，不是无条件
+         * 开中断：prev 若本来就是关中断运行的（例如基准测延迟时），
+         * 恢复后必须继续关着。
+         */
+        uint64_t irq_was = arch_int_state();
+        arch_int_set(0);
+
         if (prev && prev != &boot_ctx && prev->state == KERNEL_CTX_RUNNING)
                 prev->state = KERNEL_CTX_READY;
         current = next;
         next->state = KERNEL_CTX_RUNNING;
         arch_ctx_enter(next);
+
+        arch_int_set(irq_was);
+
         kernel_ctx_switch_regs(&prev->regs, &next->regs);
         return true;
 }
@@ -284,6 +314,13 @@ void kernel_ctx_exit(int status)
         if (me == &boot_ctx)
                 for (;;)
                         ;
+
+        /*
+         * R1（K-06）：与 kernel_ctx_switch 同一套临界区纪律。
+         * current、地址空间、陷入栈必须一起换手；窗口内关中断，
+         * 否则中断会看到「current 已是 boot 而 CR3/satp 还是用户表」。
+         */
+        arch_int_set(0);
         current = &boot_ctx;
         /* 切回引导上下文；boot 的 regs 由上次 switch 保存。 */
         arch_ctx_enter(&boot_ctx);
