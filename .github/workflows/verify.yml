@@ -60,7 +60,10 @@ jobs:
             for log in build/bench-*.log build/release-*.log; do
               [ -f "$log" ] || continue
               echo "::error::--- $log ---"
-              tail -n 40 "$log" | tr -d '\r' | while IFS= read -r line; do
+              # 只注解关键行：GitHub 对每个 check run 有注解条数上限，
+              # tail-40 逐行发会把 x86_64 的现场挤掉、只留下后跑的 riscv64。
+              grep -aE 'FAIL|note |failures =|!! |Trace|vector|scause' "$log" \
+                | tr -d '\r' | while IFS= read -r line; do
                 echo "::error::$line"
               done
             done
