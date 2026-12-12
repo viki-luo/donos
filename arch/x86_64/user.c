@@ -171,10 +171,11 @@ void arch_ctx_enter(kernel_context_t *next)
                 unsigned slot = (unsigned)next->priv;
 
                 /* 换 PD[PDE_PD_IDX] 指向该槽的叶表并重载 CR3。
-                 * 所有用户上下文共用 sh_pml4，CR3 值相同但 PD 项不同，
-                 * 必须无条件重载，不能靠 CR3 值判等跳过。 */
+                 * priv 是 1 基槽位（与 arch_user_frame 一致），池数组是
+                 * 0 基——必须 -1，否则 u1 会切进 u2 的页表（CI 上 u1
+                 * 因此执行了 u2 的故障程序；0 基修正后各自命中自己的页）。 */
                 shared_build();
-                sh_pd[PDE_PD_IDX] = (u64)phys(pool_pt[slot]) |
+                sh_pd[PDE_PD_IDX] = (u64)phys(pool_pt[slot - 1]) |
                                     PTE_P | PTE_RW | PTE_US;
                 write_cr3((u64)(uintptr_t)phys(sh_pml4));
                 /* 该用户上下文的陷入栈 = 它的内核栈顶 */
