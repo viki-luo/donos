@@ -76,4 +76,39 @@ user_enter_trampoline:
         or      t0, t0, t1              /* 置 SPIE → sret 后开中断 */
         csrw    sstatus, t0
         mv      sp, s1                  /* 用户栈顶 */
+
+        /*
+         * R1（K-04）：清零用户态可见的全部寄存器。
+         * s0 的使命（user_rip）已写入 sepc，s1 的使命（user_rsp）
+         * 已移入 sp，两者此刻都可以覆盖。t0 先归零，再作为源
+         * 广播到其余寄存器 —— addi rd, zero, 0 不依赖任何寄存器。
+         */
+        addi    t0, zero, 0
+        mv      a0, t0
+        mv      a1, t0
+        mv      a2, t0
+        mv      a3, t0
+        mv      a4, t0
+        mv      a5, t0
+        mv      a6, t0
+        mv      a7, t0
+        mv      t1, t0
+        mv      t2, t0
+        mv      t3, t0
+        mv      t4, t0
+        mv      t5, t0
+        mv      t6, t0
+        mv      ra, t0
+        mv      s0, t0
+        mv      s1, t0
+        mv      s2, t0
+        mv      s3, t0
+        mv      s4, t0
+        mv      s5, t0
+        mv      s6, t0
+        mv      s7, t0
+        mv      s8, t0
+        mv      s9, t0
+        mv      s10, t0
+        mv      s11, t0
         sret

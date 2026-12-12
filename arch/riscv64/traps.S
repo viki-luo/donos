@@ -58,6 +58,23 @@ trap_entry:
         csrr    x5, sscratch
         sd      x5, 240(sp)
 
+        /*
+         * R1（K-02）：把 sscratch 置为「已在内核栈上」哨兵（0）。
+         *
+         * 嵌套陷阱的判定靠它：若处理期间再来一次陷入，入口处
+         * csrrw sp, sscratch, sp 会得到 sp=0、sscratch=当前内核 sp，
+         * 于是 bnez 不成立、从 sscratch 取回当前 sp —— 内层帧落在
+         * 外层帧下方，不覆盖外层现场。反之，若 sscratch 仍保留着
+         * 「被中断者的原始 sp」，内层会跳到那个地址重建帧，
+         * 直接覆盖正在使用的外层帧。
+         *
+         * 现状补充：RISC-V 陷入时硬件会清 sstatus.SIE，处理期间
+         * 不会有定时器中断插入，因此嵌套当前不可达；哨兵是让协议
+         * 本身正确，而不是修一个正在发生的崩溃。返回前
+         * arch_set_trap_stack() 会为「即将恢复的上下文」重设 sscratch。
+         */
+        csrw    sscratch, zero
+
         csrr    a0, scause
         csrr    a1, sepc
         csrr    a2, stval

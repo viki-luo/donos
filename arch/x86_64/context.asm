@@ -57,6 +57,11 @@ kernel_ctx_entry_trampoline:
 ; 用户上下文首次切入：以 CPL3 进入用户代码。
 ; r12 = user_rip，r13 = user_rsp（均为用户低半规范地址）。
 ; 在当前内核栈上构造 iretq 帧后降特权级；iretq 之后不再返回这里。
+;
+; R1（K-04）：iretq 之前清零全部通用寄存器。
+; 不这样做的话，用户程序一开机就能读到内核调用链留在 rax/rcx/rdx/...
+; 里的地址与数据 —— 那是信息泄露，且无法用页权限挡住。
+; 32 位清零写法（xor r32,r32）会隐式清零高 32 位，正好覆盖全寄存器。
 global user_enter_trampoline
 user_enter_trampoline:
         push    qword 0x23              ; SS = 用户数据 | RPL3
@@ -64,6 +69,21 @@ user_enter_trampoline:
         push    qword 0x202             ; RFLAGS = IF=1, bit1=1
         push    qword 0x1B              ; CS = 用户代码 | RPL3
         push    r12                     ; RIP
+        xor     eax, eax
+        xor     ecx, ecx
+        xor     edx, edx
+        xor     esi, esi
+        xor     edi, edi
+        xor     ebx, ebx
+        xor     ebp, ebp
+        xor     r8d, r8d
+        xor     r9d, r9d
+        xor     r10d, r10d
+        xor     r11d, r11d
+        xor     r12d, r12d
+        xor     r13d, r13d
+        xor     r14d, r14d
+        xor     r15d, r15d
         iretq
 
 section .note.GNU-stack noalloc noexec nowrite progbits

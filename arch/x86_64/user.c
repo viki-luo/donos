@@ -70,6 +70,11 @@ uint64_t arch_kernel_paging_root(void)
         return saved_kernel_cr3;
 }
 
+bool arch_on_kernel_paging_root(void)
+{
+        return read_cr3() == saved_kernel_cr3;
+}
+
 static void gdt_fill_tss(u64 base, u32 limit)
 {
         u64 lo, hi;
@@ -207,6 +212,16 @@ bool arch_user_ctx_setup(kernel_context_t *c)
         pt = pool_pt[slot];
         zeropage(pt);
 
+        /*
+         * R1（L-03）：复用前清零代码页与用户栈页。否则上一个占用者
+         * 的指令和数据会被新上下文读到——那不是「新上下文」，那是
+         * 把旧身份的内容继承给了新句柄。
+         */
+        for (unsigned k = 0; k < 4096; k++) {
+                pool_code[slot][k] = 0;
+                pool_stack[slot][k] = 0;
+        }
+
         /* 用户代码页：可执行、不可写、用户可见 */
         pt[0] = ((u64)(uintptr_t)phys(pool_code[slot]) & ~0xFFFULL) |
                 PTE_P | PTE_US;
@@ -241,4 +256,19 @@ void *arch_user_frame(unsigned slot, unsigned which)
                 return 0;
         return which == 0 ? (void *)pool_code[slot - 1]
                           : (void *)pool_stack[slot - 1];
+}
+
+/*
+ * R1（L-02）：退出路径回收槽位。只发生在上下文已标记 EXITED、
+ * CPU 已切回之后，因此此时没有任何执行流还在用这一槽的页表或帧。
+ */
+void arch_user_ctx_free(kernel_context_t *c)
+{
+        unsigned slot;
+
+        if (!c || c->priv == 0)
+                return;
+        slot = (unsigned)c->priv - 1;
+        if (slot < POOL_SLOTS)
+                slot_used[slot] = 0;
 }

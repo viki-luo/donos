@@ -92,6 +92,11 @@ uint64_t arch_kernel_paging_root(void)
         return saved_kernel_satp;
 }
 
+bool arch_on_kernel_paging_root(void)
+{
+        return arch_satp() == arch_kernel_paging_root();
+}
+
 /* 按当前上下文设置 sscratch：用户 = 内核栈顶，内核 = 0。 */
 void arch_set_trap_stack(void)
 {
@@ -155,6 +160,16 @@ bool arch_user_ctx_setup(kernel_context_t *c)
         }
 
         /*
+         * R1（L-03）：复用前清零代码页与用户栈页。否则上一个占用者
+         * 的指令和数据会被新上下文读到——那不是「新上下文」，那是
+         * 把旧身份的内容继承给了新句柄。
+         */
+        for (unsigned k = 0; k < 4096; k++) {
+                pool_code[slot][k] = 0;
+                pool_stack[slot][k] = 0;
+        }
+
+        /*
          * 用户 mid：
          *   - MMIO 大页必须保留（无 PTE_U，U 态够不到；U 态异常的
          *     S 态处理程序跑在用户页表上，打印现场需要 UART）；
@@ -193,4 +208,19 @@ void *arch_user_frame(unsigned slot, unsigned which)
                 return 0;
         return which == 0 ? (void *)pool_code[slot - 1]
                           : (void *)pool_stack[slot - 1];
+}
+
+/*
+ * R1（L-02）：退出路径回收槽位。只发生在上下文已标记 EXITED、
+ * CPU 已切回之后，因此此时没有任何执行流还在用这一槽的页表或帧。
+ */
+void arch_user_ctx_free(kernel_context_t *c)
+{
+        unsigned slot;
+
+        if (!c || c->priv == 0)
+                return;
+        slot = (unsigned)c->priv - 1;
+        if (slot < POOL_SLOTS)
+                slot_used[slot] = 0;
 }

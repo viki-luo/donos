@@ -26,6 +26,8 @@ static bool initialised;
 extern uint64_t arch_kernel_paging_root(void);
 extern void arch_ctx_enter(kernel_context_t *next);
 extern bool arch_user_ctx_setup(kernel_context_t *c);
+extern void arch_user_ctx_free(kernel_context_t *c);
+extern void arch_int_set(uint64_t on);
 
 /*
  * 全局单调句柄计数器，从 1 起。按槽位各自计数会让同时存活的上下文
@@ -68,6 +70,14 @@ void kernel_ctx_init(void)
         boot_ctx.priv = 0;
         current = &boot_ctx;
         initialised = true;
+
+        /*
+         * R1（K-03）：在内核上下文里先把页表根固定下来。懒捕获的旧写法
+         * 依赖「之前一定跑过一个内核上下文」这个偶然顺序；一旦启动后
+         * 第一个被切入的是用户上下文，缓存里留下的就是用户页表根，
+         * 之后再退出用户态也永远回不到内核地址空间。
+         */
+        (void)arch_kernel_paging_root();
 }
 
 kernel_ctx_t kernel_ctx_current(void)
@@ -261,6 +271,15 @@ void kernel_ctx_exit(int status)
         kernel_context_t *me = current;
         me->exit_status = status;
         me->state = KERNEL_CTX_EXITED;
+
+        /*
+         * R1（L-02）：用户上下文退出时归还地址空间槽位与帧。
+         * 顺序在「已标记退出、尚未切回」之间：此刻 CPU 还在用这一槽，
+         * 但已经没有任何代码会再回到这里执行。
+         */
+        if (me->flags & KERNEL_CTX_F_USER)
+                arch_user_ctx_free(me);
+
         /* 引导上下文退出无归处：拒绝并停机，不恢复未保存的 boot 帧。 */
         if (me == &boot_ctx)
                 for (;;)
@@ -268,6 +287,20 @@ void kernel_ctx_exit(int status)
         current = &boot_ctx;
         /* 切回引导上下文；boot 的 regs 由上次 switch 保存。 */
         arch_ctx_enter(&boot_ctx);
+
+        /*
+         * R1（K-01）：恢复中断。
+         *
+         * 到达这里的路径只有两条，而两条都带着「关中断」：
+         *   - 系统调用退出：中断门进入时 CPU 清了 IF；
+         *   - 异常终止：同样由中断门/陷阱进入，IF/SIE 已被清。
+         * kernel_ctx_switch_regs 是 jmp，不碰 RFLAGS/sstatus，
+         * 所以主循环会以关中断状态恢复运行 —— 定时器从此静默，
+         * 执行层失去时间基准，而打印一切照旧，故障表現为「慢」而非「错」。
+         * 主循环永远以开中断运行，因此这里显式恢复。
+         */
+        arch_int_set(1);
+
         kernel_ctx_switch_regs(&me->regs, &boot_ctx.regs);
         for (;;)
                 ;  /* 不可达：切回后不再恢复到已退出上下文 */

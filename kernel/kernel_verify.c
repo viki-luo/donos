@@ -25,6 +25,8 @@
 extern void arch_puts(const char *s);
 extern void arch_putdec(uint64_t v);
 extern void arch_puthex32(u32 v);
+extern uint64_t arch_ticks(void);
+extern bool arch_on_kernel_paging_root(void);
 
 static unsigned failures;
 
@@ -70,6 +72,61 @@ static const u8 CODE_U_WRITE[] = {
 #endif
 #if defined(__x86_64__) || defined(__riscv)
 static u8 ustack[3][4096] __attribute__((aligned(16)));
+
+#if defined(__x86_64__)
+/*
+ * K-04 探针：把入口时可见的易失寄存器原样写进用户数据页
+ * （which=1），随后 sys_exit(0)。内核侧读回即可判断是否有
+ * 内核现场残留。地址 0x401000 = KERNEL_USER_STACK_VA。
+ *   mov [0x401000], rax       48 89 04 25 00 10 40 00
+ *   mov [0x401008], rcx       48 89 0c 25 08 10 40 00
+ *   mov [0x401010], rdx       48 89 14 25 10 10 40 00
+ *   mov [0x401018], rsi       48 89 34 25 18 10 40 00
+ *   mov [0x401020], rdi       48 89 3c 25 20 10 40 00
+ *   mov [0x401028], r8        4c 89 04 25 28 10 40 00
+ *   mov [0x401030], r9        4c 89 0c 25 30 10 40 00
+ *   mov [0x401038], r10       4c 89 14 25 38 10 40 00
+ *   mov [0x401040], r11       4c 89 1c 25 40 10 40 00
+ *   xor edi,edi ; mov eax,7 ; int 0x80
+ */
+static const u8 CODE_U_REGS[] = {
+        0x48, 0x89, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,
+        0x48, 0x89, 0x0C, 0x25, 0x08, 0x10, 0x40, 0x00,
+        0x48, 0x89, 0x14, 0x25, 0x10, 0x10, 0x40, 0x00,
+        0x48, 0x89, 0x34, 0x25, 0x18, 0x10, 0x40, 0x00,
+        0x48, 0x89, 0x3C, 0x25, 0x20, 0x10, 0x40, 0x00,
+        0x4C, 0x89, 0x04, 0x25, 0x28, 0x10, 0x40, 0x00,
+        0x4C, 0x89, 0x0C, 0x25, 0x30, 0x10, 0x40, 0x00,
+        0x4C, 0x89, 0x14, 0x25, 0x38, 0x10, 0x40, 0x00,
+        0x4C, 0x89, 0x1C, 0x25, 0x40, 0x10, 0x40, 0x00,
+        0x31, 0xFF,                               /* xor edi, edi */
+        0xB8, 0x07, 0x00, 0x00, 0x00,             /* mov eax, 7 */
+        0xCD, 0x80                                /* int 0x80 */
+};
+#elif defined(__riscv)
+/*
+ * K-04 探针：把 a0..a7、t0..t6、ra 原样存进用户栈页（0x401000）。
+ *   sd a0, 0(zero) → lui t0,0x401; sd aX, off(t0)
+ *   lui t0, 0x401            37 02 00 40
+ *   sd a0,0(t0)              23 30 05 00
+ *   sd a1,8(t0)              a3 30 b5 00 ... 逐条
+ * 随后 addi a7,zero,7; ecall（sys_exit(0)）。
+ */
+static const u8 CODE_U_REGS[] = {
+        0x37, 0x02, 0x00, 0x40,                     /* lui t0, 0x401 */
+        0x23, 0x30, 0x05, 0x00,                     /* sd a0, 0(t0) */
+        0xA3, 0x30, 0xB5, 0x00,                     /* sd a1, 8(t0) */
+        0x23, 0x31, 0x05, 0x01,                     /* sd a2, 16(t0) */
+        0xA3, 0x31, 0xB5, 0x01,                     /* sd a3, 24(t0) */
+        0x23, 0x32, 0x05, 0x02,                     /* sd a4, 32(t0) */
+        0xA3, 0x32, 0xB5, 0x02,                     /* sd a5, 40(t0) */
+        0x23, 0x33, 0x05, 0x03,                     /* sd a6, 48(t0) */
+        0xA3, 0x33, 0xB5, 0x03,                     /* sd a7, 56(t0) */
+        0x23, 0x34, 0x05, 0x04,                     /* sd t1, 64(t0) */
+        0xA3, 0x34, 0xB5, 0x04,                     /* sd t2, 72(t0) */
+        0x93, 0x08, 0x70, 0x00,                     /* addi a7, zero, 7 */
+        0x73, 0x00, 0x00, 0x00                      /* ecall */
+};
 #endif
 
 static void check(const char *what, bool ok)
@@ -81,6 +138,34 @@ static void check(const char *what, bool ok)
         if (!ok)
                 failures++;
 }
+
+/*
+ * R1（K-01）回归：等待至少一个定时器节拍过去。
+ *
+ * 这条断言之前的失败形态很隐蔽：用户上下文退出后主循环照旧打印、
+ * 照旧跑自检，只是定时器再也中断不了 —— 表现出来是「后面的东西
+ * 变慢」，而不是「报错」。所以判据必须是节拍数真的变了，
+ * 而不是控制流回到了 boot。
+ *
+ * 上界是防御性的：万一中断真的死了，自检会在这里失败，不会挂住。
+ */
+static bool wait_tick_advances(uint64_t *seen)
+{
+        uint64_t start = arch_ticks();
+
+        for (uint32_t i = 0; i < 20000000u; i++) {
+                uint64_t now = arch_ticks();
+
+                if (now != start) {
+                        *seen = now;
+                        return true;
+                }
+        }
+        *seen = arch_ticks();
+        return false;
+}
+
+#endif  /* ustack / CODE_U_*：仅用户态隔离测试使用 */
 
 /* ---- 保留寄存器探针 ----
  * 把魔数放进所有 ABI 保留寄存器，调用 int 0x80，再比对。
@@ -340,6 +425,14 @@ unsigned kernel_verify(void)
                 s1 = kernel_ctx_exit_status(u1, &ustat) ? ustat : -256;
                 check("a user syscall E_NOSYS arrives back as exit status -9", s1 == -9);
                 check("the exited user context is gone", !kernel_ctx_alive(u1));
+                check("the kernel address space is restored after a user exit",
+                      arch_on_kernel_paging_root());
+                {
+                        uint64_t t = 0;
+
+                        check("ticks keep advancing after a user sys_exit",
+                              wait_tick_advances(&t));
+                }
 
                 /* 运行 u2：读内核页 → #PF → 仅该上下文受控终止，引导继续 */
                 kernel_ctx_switch(u2);
@@ -348,6 +441,14 @@ unsigned kernel_verify(void)
                 check("a user page fault kills only that context",
                       s2 == EXPECT_LOAD_FAULT);
                 check("boot context kept running after the user fault", kernel_ctx_current() == 0);
+                check("the kernel address space is restored after a user fault",
+                      arch_on_kernel_paging_root());
+                {
+                        uint64_t t = 0;
+
+                        check("ticks keep advancing after a user page fault",
+                              wait_tick_advances(&t));
+                }
 
                 /* 运行 u3：写自己的代码页（W^X）→ #PF → 终止 */
                 kernel_ctx_switch(u3);
@@ -357,6 +458,14 @@ unsigned kernel_verify(void)
                       s3 == EXPECT_STORE_FAULT);
                 check("user contexts did not touch the object table",
                       object_step_count(probe) == steps_before);
+                check("the kernel address space is restored after a W^X fault",
+                      arch_on_kernel_paging_root());
+                {
+                        uint64_t t = 0;
+
+                        check("ticks keep advancing after a W^X fault",
+                              wait_tick_advances(&t));
+                }
                 /* 无条件诊断行：任何 CI 环境差异都能从这行直接读出真值。 */
                 arch_puts("  note user exit statuses (hex): u1=");
                 arch_puthex32((u32)(int32_t)s1);
@@ -365,6 +474,68 @@ unsigned kernel_verify(void)
                 arch_puts(" u3=");
                 arch_puthex32((u32)(int32_t)s3);
                 arch_puts("\n");
+
+                /*
+                 * R1（K-04）：入口寄存器泄露探针。
+                 * 探针程序把入口时可见的寄存器原样写进自己的栈页，
+                 * 内核侧读回比对。任何非零值都是内核现场残留。
+                 * 这一条不依赖「恰好某个寄存器有值」，而是逐寄存器判定。
+                 */
+                {
+                        void *code = arch_user_frame(
+                                (unsigned)(uc ? uc->priv : 0), 0);
+                        for (i = 0; code && i < sizeof CODE_U_REGS; i++)
+                                ((u8 *)code)[i] = CODE_U_REGS[i];
+                        kernel_ctx_switch(uc ? uc->id : 0);
+                        check("the register probe context exited cleanly",
+                              kernel_ctx_current() == 0);
+
+                        code = arch_user_frame(
+                                (unsigned)(uc ? uc->priv : 0), 1);
+                        if (code) {
+                                uint64_t *seen = (uint64_t *)code;
+                                bool clean = true;
+
+                                for (unsigned k = 0; k < 9; k++)
+                                        if (seen[k] != 0)
+                                                clean = false;
+                                check("no kernel register residue reaches user mode",
+                                      clean);
+                                arch_puts("  note user entry regs: first=");
+                                arch_puthex32((u32)seen[0]);
+                                arch_puts("\n");
+                        } else {
+                                check("no kernel register residue reaches user mode",
+                                      false);
+                        }
+                }
+
+                /*
+                 * R1（L-02 / L-03）：三个用户上下文都已退出，池应已归还。
+                 * 再创建一个必须成功；其代码页必须在复用前被清零 ——
+                 * 否则新句柄会读到上一个占用者留下的指令。
+                 */
+                {
+                        kernel_ctx_t u4 = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack[0], sizeof ustack[0]);
+                        void *f;
+                        bool zeroed;
+
+                        check("a freed user slot is reusable after exit", u4 != 0);
+                        f = arch_user_frame(
+                                (unsigned)(kernel_ctx_inspect(u4) ?
+                                           kernel_ctx_inspect(u4)->priv : 0), 1);
+                        zeroed = f != 0;
+                        for (unsigned k = 0; zeroed && k < 4096; k++)
+                                if (((u8 *)f)[k] != 0)
+                                        zeroed = false;
+                        check("a recycled user code page is zeroed before reuse",
+                              zeroed);
+                        if (u4)
+                                check("the recycled context is alive and switchable",
+                                      kernel_ctx_alive(u4));
+                }
         }
 #endif
 

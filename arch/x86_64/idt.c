@@ -159,6 +159,27 @@ void arch_irq_disable(void)
         __asm__ volatile("cli");
 }
 
+/*
+ * R1（K-01）：中断门在进入时清 IF，而上下文切换只是 jmp、不恢复它。
+ * 用户上下文经系统调用或页故障退出后会带着 IF=0 回到主循环，
+ * 定时器随之静默。这两兄弟让退出路径能显式恢复中断状态。
+ */
+uint64_t arch_int_state(void)
+{
+        u64 f;
+
+        __asm__ volatile("pushfq\n\tpopq %0" : "=r"(f));
+        return (f & 0x200ULL) ? 1u : 0u;
+}
+
+void arch_int_set(uint64_t on)
+{
+        if (on)
+                arch_irq_enable();
+        else
+                arch_irq_disable();
+}
+
 /* ------------------------------------------------------------------ */
 /* 派发                                                                */
 /*                                                                    */

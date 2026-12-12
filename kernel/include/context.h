@@ -96,6 +96,16 @@ bool kernel_ctx_current_is_user(void);
 /* 只读查看一个上下文的内部状态（含架构私有字段；用于自检/调试）。 */
 kernel_context_t *kernel_ctx_inspect(kernel_ctx_t ctx);
 
+/* ---- 架构提供的中断状态与地址空间查询（R1：K-01 / K-03） ---- */
+
+/* 当前中断使能状态：1 = 开中断，0 = 关中断。 */
+uint64_t arch_int_state(void);
+/* 直接设置中断使能状态。 */
+void arch_int_set(uint64_t on);
+
+/* 当前 CPU 是否仍运行在内核地址空间上（退出用户上下文后必须为真）。 */
+bool arch_on_kernel_paging_root(void);
+
 /* 切换到 ctx。返回 false 表示句柄无效/已退出。 */
 bool kernel_ctx_switch(kernel_ctx_t ctx);
 

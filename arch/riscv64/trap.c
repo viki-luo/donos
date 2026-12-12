@@ -194,6 +194,27 @@ void arch_irq_disable(void)
         __asm__ volatile("li t0, 2\n\tcsrc sstatus, t0" ::: "t0");
 }
 
+/*
+ * R1（K-01）：陷入时硬件清 sstatus.SIE，而上下文切换只是 jmp、
+ * 不恢复它。用户上下文退出后会带着 SIE=0 回到主循环，定时器
+ * 随之静默。这两兄弟让退出路径能显式恢复中断状态。
+ */
+uint64_t arch_int_state(void)
+{
+        u64 s;
+
+        __asm__ volatile("csrr %0, sstatus" : "=r"(s));
+        return (s & 0x2ULL) ? 1u : 0u;
+}
+
+void arch_int_set(uint64_t on)
+{
+        if (on)
+                arch_irq_enable();
+        else
+                arch_irq_disable();
+}
+
 u64 arch_ticks(void)
 {
         return tick_count;
