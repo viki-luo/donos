@@ -24,6 +24,7 @@
 
 extern void arch_puts(const char *s);
 extern void arch_putdec(uint64_t v);
+extern void arch_puthex32(u32 v);
 
 static unsigned failures;
 
@@ -295,6 +296,7 @@ unsigned kernel_verify(void)
                 kernel_context_t *uc;
                 unsigned i;
                 int ustat = -1;
+                int s1 = -256, s2 = -256, s3 = -256;
 
                 static const u64 u_code = KERNEL_USER_CODE_VA;
                 static const u64 u_top  = KERNEL_USER_STACK_TOP;
@@ -335,24 +337,34 @@ unsigned kernel_verify(void)
                 /* 运行 u1：用户态 int 0x80 → E_NOSYS → sys_exit(-9) */
                 kernel_ctx_switch(u1);
                 check("user context returned to boot after sys_exit", kernel_ctx_current() == 0);
-                check("a user syscall E_NOSYS arrives back as exit status -9",
-                      kernel_ctx_exit_status(u1, &ustat) && ustat == -9);
+                s1 = kernel_ctx_exit_status(u1, &ustat) ? ustat : -256;
+                check("a user syscall E_NOSYS arrives back as exit status -9", s1 == -9);
                 check("the exited user context is gone", !kernel_ctx_alive(u1));
 
                 /* 运行 u2：读内核页 → #PF → 仅该上下文受控终止，引导继续 */
                 kernel_ctx_switch(u2);
                 check("faulting user context was terminated", !kernel_ctx_alive(u2));
+                s2 = kernel_ctx_exit_status(u2, &ustat) ? ustat : -256;
                 check("a user page fault kills only that context",
-                      kernel_ctx_exit_status(u2, &ustat) && ustat == EXPECT_LOAD_FAULT);
+                      s2 == EXPECT_LOAD_FAULT);
                 check("boot context kept running after the user fault", kernel_ctx_current() == 0);
 
                 /* 运行 u3：写自己的代码页（W^X）→ #PF → 终止 */
                 kernel_ctx_switch(u3);
+                s3 = (!kernel_ctx_alive(u3) &&
+                      kernel_ctx_exit_status(u3, &ustat)) ? ustat : -256;
                 check("a user write to its own code page is a page fault",
-                      !kernel_ctx_alive(u3) &&
-                      kernel_ctx_exit_status(u3, &ustat) && ustat == EXPECT_STORE_FAULT);
+                      s3 == EXPECT_STORE_FAULT);
                 check("user contexts did not touch the object table",
                       object_step_count(probe) == steps_before);
+                /* 无条件诊断行：任何 CI 环境差异都能从这行直接读出真值。 */
+                arch_puts("  note user exit statuses (hex): u1=");
+                arch_puthex32((u32)(int32_t)s1);
+                arch_puts(" u2=");
+                arch_puthex32((u32)(int32_t)s2);
+                arch_puts(" u3=");
+                arch_puthex32((u32)(int32_t)s3);
+                arch_puts("\n");
         }
 #endif
 
