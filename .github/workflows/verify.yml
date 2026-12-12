@@ -57,12 +57,13 @@ jobs:
             report=$(tail -n 40 /tmp/gate.log | tr -d '\r')
             report=${report//%/%25}
             printf '::error title=make check-all exited with code %s::%s\n' "$rc" "${report//$'\n'/%0A}"
-            for log in build/bench-*.log build/release-*.log; do
+            # GitHub 每个步骤最多保留 10 条注解命令：只抓最能定位的行
+            # （FAIL / 用户退出状态诊断 / kernel failures），且失败架构
+            # （字母序较大、make 先跑的 x86_64）排在最后生成，确保入选。
+            for log in $(ls build/bench-*.log build/release-*.log 2>/dev/null | sort -r); do
               [ -f "$log" ] || continue
               echo "::error::--- $log ---"
-              # 只注解关键行：GitHub 对每个 check run 有注解条数上限，
-              # tail-40 逐行发会把 x86_64 的现场挤掉、只留下后跑的 riscv64。
-              grep -aE 'FAIL|note |failures =|!! |Trace|vector|scause' "$log" \
+              grep -aE '^  FAIL|note user exit statuses|kernel failures =' "$log" \
                 | tr -d '\r' | while IFS= read -r line; do
                 echo "::error::$line"
               done
