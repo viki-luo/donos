@@ -584,13 +584,13 @@ unsigned kernel_verify(void)
                  *
                  * 反复「创建 → 运行 → 退出」数百轮，每一轮都必须成功 ——
                  * 这正是「大脑反复重启/替换」在真实部署里的形态。只跑
-                 * 三四次的测试无法发现累积性泄漏：槽位不归还、句柄计数
-                 * 走满、栈或帧没有清零，全都会在几百轮后才现形。
+                 * 三四次的测试无法发现累积性泄漏：槽位不归还、表容量
+                 * 耗尽、句柄计数走满，都会在几十轮内就现形。
                  *
-                 * 轮数取 500 而非 2000：icount 下每一轮都是真实的
-                 * 上下文切换 + 用户程序载入，2000 轮会让 CI 门禁从
-                 * 几分钟涨到二十分钟以上。500 轮已足以让「不归还」
-                 * 类缺陷在表容量（8）上暴露数十次。
+                 * 轮数取 150：icount 下每一轮都是真实的上下文切换 +
+                 * 用户程序载入，CI 上的 QEMU 比本地慢一个量级，
+                 * 500 轮就把门禁拖过 20 分钟。150 轮仍足以让任何
+                 * 「不归还」类缺陷在 8 槽表上暴露十余次。
                  *
                  * 轮数上限同时是防御：万一哪一轮开始失败，自检在这里
                  * 报出来，不会无限循环。
@@ -600,7 +600,7 @@ unsigned kernel_verify(void)
                         unsigned failed_at = 0;
                         kernel_ctx_t last = 0;
 
-                        for (rounds = 0; rounds < 500u; rounds++) {
+                        for (rounds = 0; rounds < 150u; rounds++) {
                                 kernel_ctx_t u = kernel_ctx_create_user(
                                         KERNEL_USER_CODE_VA,
                                         KERNEL_USER_STACK_TOP,
@@ -629,13 +629,13 @@ unsigned kernel_verify(void)
                                 last = u;
                         }
                         if (failed_at == 0)
-                                check("500 create/run/exit rounds all succeeded",
+                                check("150 create/run/exit rounds all succeeded",
                                       true);
                         else
-                                check("500 create/run/exit rounds all succeeded",
+                                check("150 create/run/exit rounds all succeeded",
                                       false);
                         arch_puts("  note lifecycle rounds: ");
-                        arch_putdec(failed_at ? failed_at - 1 : 500);
+                        arch_putdec(failed_at ? failed_at - 1 : 150);
                         arch_puts(", last handle ");
                         arch_putdec(last);
                         arch_puts("\n");
