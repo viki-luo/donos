@@ -14,6 +14,7 @@
  * 这里不验证用户态隔离、能力权限、端点队列（C-02/C-04/IPC 阶段）。
  */
 #include "context.h"
+#include "user.h"
 #include "syscall.h"
 #include "syscall_user.h"
 #include "../../include/donos/abi_v1.h"
@@ -25,6 +26,50 @@ extern void arch_puts(const char *s);
 extern void arch_putdec(uint64_t v);
 
 static unsigned failures;
+
+/* ---- C-02 用户态测试用的用户程序字节码 ---- */
+#if defined(__x86_64__)
+/* int 0x80 未定义调用号 → eax=-9(E_NOSYS)；随后 sys_exit(eax→edi)。 */
+static const u8 CODE_U_NOSYS[] = {
+        0xB8, 0xFF, 0xFF, 0xFF, 0x7F,  /* mov eax, 0x7FFFFFFF */
+        0xCD, 0x80,                    /* int 0x80 */
+        0x89, 0xC7,                    /* mov edi, eax */
+        0xB8, 0x07, 0x00, 0x00, 0x00,  /* mov eax, 7 (sys_exit) */
+        0xCD, 0x80                     /* int 0x80 */
+};
+/* 读内核页（supervisor，U=0）→ #PF */
+static const u8 CODE_U_FAULT[] = {
+        0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x10, 0x00, /* mov rax, [0x00100000] */
+        0xF4                            /* hlt */
+};
+/* 写自己的代码页（W^X）→ #PF */
+static const u8 CODE_U_WRITE[] = {
+        0xC7, 0x04, 0x25, 0x00, 0x00, 0x40, 0x00,
+        0xEF, 0xBE, 0xAD, 0xDE,         /* mov dword [0x00400000], 0xDEADBEEF */
+        0xF4                            /* hlt */
+};
+#define EXPECT_LOAD_FAULT  142           /* 128 + #PF(14) */
+#define EXPECT_STORE_FAULT 142
+#elif defined(__riscv)
+/* addi a7,zero,-1; ecall; addi a7,zero,7; ecall（sys_exit(E_NOSYS=-9)） */
+static const u8 CODE_U_NOSYS[] = {
+        0x93, 0x08, 0xF0, 0xFF,  0x73, 0x00, 0x00, 0x00,
+        0x93, 0x08, 0x70, 0x00,  0x73, 0x00, 0x00, 0x00
+};
+/* lui t0,0x80000; ld t1,0(t0)（读 supervisor 页 → load fault）；j . */
+static const u8 CODE_U_FAULT[] = {
+        0xB7, 0x02, 0x00, 0x80,  0x03, 0xB3, 0x02, 0x00,  0x6F, 0x00, 0x00, 0x00
+};
+/* lui t0,0x400; sd t1,0(t0)（写代码页 → store fault）；j . */
+static const u8 CODE_U_WRITE[] = {
+        0xB7, 0x02, 0x40, 0x00,  0x23, 0xB0, 0x62, 0x00,  0x6F, 0x00, 0x00, 0x00
+};
+#define EXPECT_LOAD_FAULT  141           /* 128 + scause 13 */
+#define EXPECT_STORE_FAULT 143           /* 128 + scause 15 */
+#endif
+#if defined(__x86_64__) || defined(__riscv)
+static u8 ustack[3][4096] __attribute__((aligned(16)));
+#endif
 
 static void check(const char *what, bool ok)
 {
@@ -191,8 +236,9 @@ unsigned kernel_verify(void)
         check("sys_yield returns 0 in cooperative C-01",
               syscall0(DONOS_SYS_YIELD) == 0);
 #else
-        arch_puts("  note riscv64: syscall entry awaits C-02 user mode "
-                  "(S-mode ecall is intercepted by OpenSBI as an SBI call)\n");
+        arch_puts("  note riscv64: the S-mode ecall probe stays skipped "
+                  "(OpenSBI intercepts it); U-mode entry is verified by the "
+                  "user-context tests below\n");
 #endif
 
         /* ---- 4. 上下文创建/切换/退出 ---- */
@@ -241,6 +287,74 @@ unsigned kernel_verify(void)
         check("a reused slot gets a fresh handle", c != 0 && c != a && c != b);
         kernel_ctx_switch(c);
         check("the old handle a is still dead after reuse", !kernel_ctx_alive(a));
+
+        /* ---- 8. 用户态隔离（C-02） ---- */
+#if defined(__x86_64__) || defined(__riscv)
+        {
+                kernel_ctx_t u1, u2, u3;
+                kernel_context_t *uc;
+                unsigned i;
+                int ustat = -1;
+
+                static const u64 u_code = KERNEL_USER_CODE_VA;
+                static const u64 u_top  = KERNEL_USER_STACK_TOP;
+                (void)u_code;
+                (void)u_top;
+
+                u1 = kernel_ctx_create_user(KERNEL_USER_CODE_VA,
+                                            KERNEL_USER_STACK_TOP,
+                                            ustack[0], sizeof ustack[0]);
+                check("user context is created", u1 != 0);
+                uc = kernel_ctx_inspect(u1);
+                u2 = kernel_ctx_create_user(KERNEL_USER_CODE_VA,
+                                            KERNEL_USER_STACK_TOP,
+                                            ustack[1], sizeof ustack[1]);
+                u3 = kernel_ctx_create_user(KERNEL_USER_CODE_VA,
+                                            KERNEL_USER_STACK_TOP,
+                                            ustack[2], sizeof ustack[2]);
+                check("three user contexts share one kernel table", u1 && u2 && u3);
+
+                {
+                        void *code;
+                        unsigned slot = (unsigned)(uc ? uc->priv : 0);
+                        code = slot ? arch_user_frame(slot, 0) : 0;
+                        for (i = 0; code && i < sizeof CODE_U_NOSYS; i++)
+                                ((u8 *)code)[i] = CODE_U_NOSYS[i];
+                        check("user code page is writable by the kernel prior to first run",
+                              code != 0);
+                }
+                {
+                        void *code = arch_user_frame((unsigned)((kernel_context_t *)kernel_ctx_inspect(u2))->priv, 0);
+                        for (i = 0; code && i < sizeof CODE_U_FAULT; i++)
+                                ((u8 *)code)[i] = CODE_U_FAULT[i];
+                        code = arch_user_frame((unsigned)kernel_ctx_inspect(u3)->priv, 0);
+                        for (i = 0; code && i < sizeof CODE_U_WRITE; i++)
+                                ((u8 *)code)[i] = CODE_U_WRITE[i];
+                }
+
+                /* 运行 u1：用户态 int 0x80 → E_NOSYS → sys_exit(-9) */
+                kernel_ctx_switch(u1);
+                check("user context returned to boot after sys_exit", kernel_ctx_current() == 0);
+                check("a user syscall E_NOSYS arrives back as exit status -9",
+                      kernel_ctx_exit_status(u1, &ustat) && ustat == -9);
+                check("the exited user context is gone", !kernel_ctx_alive(u1));
+
+                /* 运行 u2：读内核页 → #PF → 仅该上下文受控终止，引导继续 */
+                kernel_ctx_switch(u2);
+                check("faulting user context was terminated", !kernel_ctx_alive(u2));
+                check("a user page fault kills only that context",
+                      kernel_ctx_exit_status(u2, &ustat) && ustat == EXPECT_LOAD_FAULT);
+                check("boot context kept running after the user fault", kernel_ctx_current() == 0);
+
+                /* 运行 u3：写自己的代码页（W^X）→ #PF → 终止 */
+                kernel_ctx_switch(u3);
+                check("a user write to its own code page is a page fault",
+                      !kernel_ctx_alive(u3) &&
+                      kernel_ctx_exit_status(u3, &ustat) && ustat == EXPECT_STORE_FAULT);
+                check("user contexts did not touch the object table",
+                      object_step_count(probe) == steps_before);
+        }
+#endif
 
         /* ---- 7. 容量上限：一直创建直到表满 ---- */
         kernel_ctx_t made[KERNEL_CONTEXT_MAX];

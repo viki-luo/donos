@@ -22,19 +22,24 @@ fi
 SELFTEST="${SELFTEST:-0}"
 
 if [ "$SELFTEST" = "1" ]; then
-        # 自检构建是工具不是产品：C-01 加入 kernel_verify（上下文/系统调用
-        # 自检及其测试栈）后，x86_64 代码+数据按页粒度增长约 32 KiB。
-        # 预算按页对齐上调，仍保留足够余量捕捉意外膨胀。
-        X86_LOAD_MAX=$((256 * 1024))
-        X86_STATIC_MAX=$((192 * 1024))
+        # 自检构建是工具不是产品：C-01 的自检与测试栈涨约 32 KiB；
+        # C-02 的用户态机制（上下文/页表/TSS/用户程序与断言）再涨：
+        # x86_64 load 335,892、static 245,760；riscv64 load 256,304、
+        # static 241,680（实测，见 docs/CHANGELOG.md C-02 条目）。
+        # 预算按页对齐上调，仍保留余量捕捉意外膨胀。
+        # 注意：每上下文用户帧池是 .bss，不计入 load/static 口径。
+        X86_LOAD_MAX=$((344 * 1024))
+        X86_STATIC_MAX=$((262 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((192 * 1024))
-        RV_STATIC_MAX=$((192 * 1024))
+        RV_LOAD_MAX=$((256 * 1024))
+        RV_STATIC_MAX=$((256 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR="selftest"
 else
         # 发布镜像：证据代码已剥离，超出下面这些数字就说明有东西又混进来了。
-        X86_LOAD_MAX=$((160 * 1024))
+        # C-02 把用户态机制（user.o ≈1.5 KiB text）编入发布镜像——
+        # 它是机制不是证据；x86 load 预算相应上调一页余量。
+        X86_LOAD_MAX=$((168 * 1024))
         X86_STATIC_MAX=$((192 * 1024))
         X86_STACK_MAX=$((64 * 1024))
         RV_LOAD_MAX=$((112 * 1024))

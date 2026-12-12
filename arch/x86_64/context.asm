@@ -54,4 +54,16 @@ kernel_ctx_entry_trampoline:
         call    kernel_ctx_exit
         ; kernel_ctx_exit 不返回
 
+; 用户上下文首次切入：以 CPL3 进入用户代码。
+; r12 = user_rip，r13 = user_rsp（均为用户低半规范地址）。
+; 在当前内核栈上构造 iretq 帧后降特权级；iretq 之后不再返回这里。
+global user_enter_trampoline
+user_enter_trampoline:
+        push    qword 0x23              ; SS = 用户数据 | RPL3
+        push    r13                     ; RSP
+        push    qword 0x202             ; RFLAGS = IF=1, bit1=1
+        push    qword 0x1B              ; CS = 用户代码 | RPL3
+        push    r12                     ; RIP
+        iretq
+
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -11,6 +11,9 @@
 #include "arch.h"
 #include "../../kernel/include/syscall.h"
 
+/* C-02：用户上下文受控退出。 */
+extern void kernel_ctx_exit(int status) __attribute__((noreturn));
+
 /*
  * 定时器必须通过 SBI 调用设置，不能直接写 CLINT 的 mtimecmp。
  *
@@ -244,6 +247,24 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
                         frame[13]);                /* a5 = x15: +104 */
                 frame[8] = (u64)ret;               /* 写回 a0 */
                 return sepc + 4;
+        }
+
+        /*
+         * C-02：来自 U 态的异常 → 受控终止该上下文，内核与其他上下文继续。
+         * sstatus.SPP = 0 表示陷入前在 U 态。ecall（scause 8）已在上面处理，
+         * 这里覆盖页故障（12/13/15）、非法指令（2）等所有其它 U 态异常。
+         */
+        {
+                u64 sstatus;
+
+                __asm__ volatile("csrr %0, sstatus" : "=r"(sstatus));
+                if ((sstatus & 0x100ULL) == 0) {
+                        arch_puts("\n!! user context fault — terminating the context\n");
+                        arch_puts("   scause = ");
+                        arch_putdec(scause);
+                        arch_puts("\n");
+                        kernel_ctx_exit(128 + (int)scause);
+                }
         }
 
         if (expected_fault.armed) {

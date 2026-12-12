@@ -1,17 +1,26 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * traps.S — riscv64 陷阱入口
+ * traps.S — riscv64 陷阱入口（含 C-02 用户态陷入）
  *
- * stvec 用直接模式（低两位为 0），因此所有陷阱都跳到 trap_entry。
- * 这里保存全部被中断代码可能用到的寄存器 —— 中断是异步发生的，
- * 不能假设对方只用到调用者保存寄存器。
+ * stvec 直接模式：所有陷阱跳到 trap_entry。
  *
- * 栈上布局：x1 与 x3..x31 各 8 字节，共 240 字节，留 256 保持 16 字节对齐。
+ * C-02 栈切换：sscratch 保存当前用户上下文的内核栈顶；内核上下文为 0。
+ * 进入时 csrrw sp, sscratch, sp：
+ *   来自 U 态：sscratch = 内核栈顶 → sp = 内核栈顶，sscratch = 用户 sp。
+ *   来自 S 态：sscratch = 0 → sp = 0，sscratch = 原内核 sp；随后 csrr sp 恢复。
+ * 原始 sp 保存到帧的 offset 240；恢复时最后一条从帧 ld sp，再 sret。
+ * 返回前由 arch_set_trap_stack()（C）按当前上下文重设 sscratch。
+ *
+ * 帧布局：x1 与 x3..x31 各 8 字节（offset 0..232），原 sp 在 offset 240。
  */
         .section .text
         .p2align 2
         .globl  trap_entry
 trap_entry:
+        csrrw   sp, sscratch, sp        /* 交换 sp 与 sscratch */
+        bnez    sp, 1f                  /* sp != 0 → 来自 U 态，已是内核栈 */
+        csrr    sp, sscratch            /* 来自 S 态：sscratch = 原内核 sp */
+1:
         addi    sp, sp, -256
 
         sd      x1,    0(sp)
@@ -45,13 +54,17 @@ trap_entry:
         sd      x30, 224(sp)
         sd      x31, 232(sp)
 
+        /* 保存原始 sp（用户 sp 或内核 sp）到 offset 240。x5 原值已在帧里。 */
+        csrr    x5, sscratch
+        sd      x5, 240(sp)
+
         csrr    a0, scause
         csrr    a1, sepc
         csrr    a2, stval
         mv      a3, sp                  /* frame：保存的寄存器，供 ecall 派发 */
         call    trap_dispatch
-        /* trap_dispatch returns the exact sepc to resume at in a0. */
-        csrw    sepc, a0
+        csrw    sepc, a0                /* trap_dispatch 返回恢复地址 */
+        call    arch_set_trap_stack     /* 按当前上下文重设 sscratch */
 
         ld      x1,    0(sp)
         ld      x3,    8(sp)
@@ -84,5 +97,5 @@ trap_entry:
         ld      x30, 224(sp)
         ld      x31, 232(sp)
 
-        addi    sp, sp, 256
+        ld      sp, 240(sp)             /* 最后恢复原始 sp，再 sret */
         sret

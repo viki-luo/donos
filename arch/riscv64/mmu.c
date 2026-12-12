@@ -157,6 +157,12 @@ u64 arch_satp(void)
         return v;
 }
 
+/* C-02：用户上下文页表需要复用内核的二级表（含内核叶映射）。 */
+u64 *arch_mmu_mid_pt(void)
+{
+        return mid_pt;
+}
+
 /*
  * 走一遍真正的三级查找，把某一页的权限位从表里读回来。
  *

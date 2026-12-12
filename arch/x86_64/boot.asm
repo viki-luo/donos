@@ -59,9 +59,17 @@ stack_top:
 section .data
 align 8
 gdt64:
-        dq 0x0000000000000000           ; null
+        dq 0x0000000000000000           ; 0x00 null
         dq 0x00AF9A000000FFFF           ; 0x08：64 位代码，L=1
         dq 0x00CF92000000FFFF           ; 0x10：数据
+        dq 0x00AFFA000000FFFF           ; 0x18：用户代码（DPL=3，L=1）
+        dq 0x00CFF2000000FFFF           ; 0x20：用户数据（DPL=3）
+                                        ; 0x28：TSS（16 字节描述符，运行时由 C 侧填基址）
+global gdt64
+global gdt64_tss
+gdt64_tss:
+        dq 0
+        dq 0
 gdt64_end:
 gdtr:
         dw gdt64_end - gdt64 - 1
@@ -70,6 +78,7 @@ gdtr:
 ; ---------------------------------------------------------------------
 section .text
 global pvh_entry32
+global stack_top
 extern kernel_main
 extern __bss_start
 extern __bss_end

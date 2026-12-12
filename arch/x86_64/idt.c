@@ -64,11 +64,12 @@ void arch_idt_init(void)
                 idt_set(v, isr_stub_table[v]);
 
         /*
-         * 系统调用入口（ABI §1：int 0x80）。C-01 阶段仍从内核态进入
-         * （DPL=0），用户态 CPL=3 与 DPL=3 门属于 C-02 用户态隔离。
+         * 系统调用入口（ABI §1：int 0x80）。C-02 起开放 DPL=3：
+         * 用户态（CPL=3）可触发 int 0x80；内核态入口同样可用。
          * 独立存根使系统调用帧与异常帧同布局但派发路径分离。
          */
         idt_set(SYSCALL_VECTOR, (u64)(uintptr_t)&isr_syscall);
+        idt[SYSCALL_VECTOR].type_attr = 0xEE;   /* present | DPL=3 | 64 位中断门 */
 
         idtr.limit = (u16)(sizeof(idt) - 1);
         idtr.base  = (u64)(uintptr_t)&idt[0];
@@ -207,8 +208,22 @@ bool arch_fault_result(u64 *error, u64 *rip, u64 *cr2)
         return expected_fault.seen && !expected_fault.armed;
 }
 
+/* C-02：用户上下文发生异常 → 受控终止，内核与其他上下文继续。 */
+extern void kernel_ctx_exit(int status) __attribute__((noreturn));
+
 void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
 {
+        u64 cs = ((const u64 *)saved_rip)[1];   /* RIP 之后即 CS */
+
+        if (vector < 32 && (cs & 3u) == 3) {
+                arch_puts("\n!! user context fault — terminating the context\n");
+                arch_puts("   vector = ");
+                arch_putdec(vector);
+                arch_puts("\n");
+                /* 切换到内核地址空间与引导栈，不再回到故障上下文。 */
+                kernel_ctx_exit(128 + (int)vector);
+        }
+
         if (vector == 14 && expected_fault.armed) {
                 expected_fault.observed_error = error;
                 expected_fault.observed_rip = *saved_rip;

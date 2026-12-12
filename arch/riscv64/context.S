@@ -59,3 +59,21 @@ kernel_ctx_entry_trampoline:
         li      a0, 0
         call    kernel_ctx_exit
 1:      j       1b
+
+        /*
+         * 用户上下文首次切入：sret 进入 U 态。
+         * s0 = user_rip，s1 = user_rsp。sepc = user_rip，
+         * sstatus.SPP = 0（U 态）、SPIE = 1（sret 后开中断）。
+         */
+        .globl  user_enter_trampoline
+user_enter_trampoline:
+        csrw    sepc, s0
+        csrr    t0, sstatus
+        li      t1, 0x100               /* SPP = bit 8 */
+        not     t1, t1
+        and     t0, t0, t1              /* 清 SPP → 返回 U 态 */
+        li      t1, 0x20                /* SPIE = bit 5 */
+        or      t0, t0, t1              /* 置 SPIE → sret 后开中断 */
+        csrw    sstatus, t0
+        mv      sp, s1                  /* 用户栈顶 */
+        sret

@@ -87,11 +87,11 @@ Statuses: `tested` (rerunnable via `make check-all`, every cited assertion verif
 | FM-BRAIN-EXIT-01 | pending | none | E1+E2 | Planned: kernel context lifecycle (C-01/C-02/C-04) |
 | FM-BRAIN-READONLY-01 | pending | none | E1+E2 | Planned: capability layer (C-04) |
 | FM-BRAIN-REVOKE-01 | pending | none | E1+E2 | Planned: capability revocation (C-04) |
-| FM-BRAIN-CRASH-01 | pending | none | E1+E2 | Planned: user-mode isolation with controlled exit (C-02) |
+| FM-BRAIN-CRASH-01 | tested (E1) | E1 (dual-arch QEMU) | E1+E2 | C-02: kernel_verify.c "a user syscall E_NOSYS arrives back as exit status -9", "faulting user context was terminated", "boot context kept running after the user fault"; E2 and mutation script pending |
 | FM-IPC-FULL-01 | pending | none | E1+E2 | Planned: endpoint queues and backpressure (IPC stage after C-04) |
-| FM-IPC-POINTER-01 | pending | none | E1+E2 | Planned: checked copy-in/out and user-pointer validation (C-02) |
+| FM-IPC-POINTER-01 | pending | none | E1+E2 | Planned: checked copy-in/out and user-pointer validation; no pointer-taking syscall has landed yet, so this stays unimplemented |
 | FM-CONTEXT-RECYCLE-01 | tested (E1) | E1 (dual-arch QEMU) | E1+E2 | `make check`: kernel_verify.c "a reused slot gets a fresh handle", "the old handle a is still dead after reuse", "a dead context cannot be switched to again"; generation-exhaustion retirement path and mutation script pending |
-| FM-ADDRESS-SPACE-01 | pending | none | E1+E2 | Planned: independent address spaces (C-02) |
+| FM-ADDRESS-SPACE-01 | tested (E1) | E1 (dual-arch QEMU) | E1+E2 | C-02: a private page table per user context (x86_64 four-level copying the kernel map; riscv64 Sv39 root[2]/root[0] split) + "a user page fault kills only that context", "a user write to its own code page is a page fault"; dedicated cross-context peering probes and E2 pending |
 | FM-RESOURCE-LEAK-01 | pending | none | E1+E2 | Planned: resource teardown (C-02/C-03) |
 | FM-TIME-WRAP-01 | partial | E1+E2 (event-window wrap, task time rollback) | E1+E2 (wait/wake wrap) | Covered: base/verify.c "a window that wraps the clock counter is rejected" + test_timed.c "time rollback leaves the timed state untouched" + mutant `wrapped-deadline`; pending: endpoint-wait and timer-wake wrap paths (C-03) |
 

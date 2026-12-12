@@ -56,6 +56,17 @@ typedef struct {
         void *stack_base;       /* 由调用者提供；内核不分配 */
         uint64_t stack_size;
         int exit_status;
+        /*
+         * C-02：用户上下文。
+         * paging_root != 0 表示该上下文使用独立页表根（x86_64: CR3，
+         * riscv64: satp，不含 MODE 位）；0 表示共用引导/内核地址空间。
+         * user_rip/user_rsp 仅对用户上下文有意义。
+         */
+        uint64_t paging_root;
+        uint64_t user_rip;
+        uint64_t user_rsp;
+        uint32_t flags;
+        uint64_t priv;          /* 架构私有：用户上下文 = 页表池槽位（+1） */
 } kernel_context_t;
 
 /* 初始化上下文表。 */
@@ -67,6 +78,23 @@ void kernel_ctx_init(void);
  */
 kernel_ctx_t kernel_ctx_create(kernel_ctx_entry_t entry, void *arg,
                                void *stack_base, uint64_t stack_size);
+
+/*
+ * 创建用户上下文（C-02）：首次切换进入用户态（x86_64: CPL3 /
+ * riscv64: U 态），PC=user_rip，栈顶 user_rsp，均为用户地址。
+ * kstack_base/kstack_size 是该上下文的内核栈——陷入/中断时用它。
+ * 用户页表由架构层私有构造：代码页 U+可执行，栈页 U+可写+禁执行，
+ * 内核映射保持原样（内核态仍可读用户页以做将来的 copy-in/out）。
+ * 失败（含页表构造失败）返回 0。
+ */
+kernel_ctx_t kernel_ctx_create_user(uint64_t user_rip, uint64_t user_rsp,
+                                    void *kstack_base, uint64_t kstack_size);
+
+/* 当前上下文是否用户上下文（陷入路径用它决定故障归属）。 */
+bool kernel_ctx_current_is_user(void);
+
+/* 只读查看一个上下文的内部状态（含架构私有字段；用于自检/调试）。 */
+kernel_context_t *kernel_ctx_inspect(kernel_ctx_t ctx);
 
 /* 切换到 ctx。返回 false 表示句柄无效/已退出。 */
 bool kernel_ctx_switch(kernel_ctx_t ctx);

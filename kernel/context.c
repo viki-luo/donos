@@ -16,6 +16,17 @@ static kernel_context_t *current;
 static kernel_context_t boot_ctx;    /* 引导上下文（主循环），id=0 */
 static bool initialised;
 
+/* 架构钩子（见 kernel/context.c 顶部注释与 arch/<arch>/user.c）：
+ *   arch_kernel_paging_root() 返回引导/内核地址空间根（0 表示无独立分页）
+ *   arch_ctx_enter(next)      切换到 next 的地址空间并装载陷入栈
+ *   arch_user_ctx_setup(c)    为用户上下文构造私有页表并设置 c->paging_root
+ */
+#define KERNEL_CTX_F_USER 0x1u
+
+extern uint64_t arch_kernel_paging_root(void);
+extern void arch_ctx_enter(kernel_context_t *next);
+extern bool arch_user_ctx_setup(kernel_context_t *c);
+
 /*
  * 全局单调句柄计数器，从 1 起。按槽位各自计数会让同时存活的上下文
  * 拿到相同句柄（lookup 只能命中第一个）——句柄必须全局唯一且不复用。
@@ -38,6 +49,11 @@ void kernel_ctx_init(void)
                 table[i].id = 0;
                 table[i].stack_base = NULL;
                 table[i].stack_size = 0;
+                table[i].flags = 0;
+                table[i].paging_root = 0;
+                table[i].user_rip = 0;
+                table[i].user_rsp = 0;
+                table[i].priv = 0;
         }
         next_id = 1;
         boot_ctx.state = KERNEL_CTX_RUNNING;
@@ -45,6 +61,11 @@ void kernel_ctx_init(void)
         boot_ctx.generation = 0;
         boot_ctx.stack_base = NULL;
         boot_ctx.stack_size = 0;
+        boot_ctx.flags = 0;
+        boot_ctx.paging_root = 0;
+        boot_ctx.user_rip = 0;
+        boot_ctx.user_rsp = 0;
+        boot_ctx.priv = 0;
         current = &boot_ctx;
         initialised = true;
 }
@@ -52,6 +73,140 @@ void kernel_ctx_init(void)
 kernel_ctx_t kernel_ctx_current(void)
 {
         return initialised ? current->id : 0;
+}
+
+/* 取一个空闲槽位并分配全局句柄；失败返回 NULL。 */
+static kernel_context_t *ctx_take_slot(void)
+{
+        if (next_id == UINT64_MAX)
+                return 0;    /* 句柄空间耗尽：不回绕复用 */
+        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++) {
+                kernel_context_t *c = &table[i];
+                if (c->state != KERNEL_CTX_FREE && c->state != KERNEL_CTX_EXITED)
+                        continue;
+                c->generation = next_id;
+                c->id = next_id;
+                next_id += 1;
+                c->state = KERNEL_CTX_READY;
+                c->flags = 0;
+                c->paging_root = 0;
+                c->user_rip = 0;
+                c->user_rsp = 0;
+                c->priv = 0;
+                return c;
+        }
+        return 0;
+}
+
+/* 栈区间校验（含回绕）与与存活上下文的重叠检查。 */
+static bool stack_range_ok(const void *stack_base, uint64_t stack_size)
+{
+        uintptr_t base, end;
+
+        if (!stack_base || stack_size < 256 || (stack_size & 15u))
+                return false;
+        if ((uint64_t)stack_size >
+            UINT64_MAX - (uint64_t)(uintptr_t)stack_base)
+                return false;
+        base = (uintptr_t)stack_base;
+        end = base + (uintptr_t)stack_size;
+        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++) {
+                kernel_context_t *o = &table[i];
+                uintptr_t ob, oe;
+                if (o->state != KERNEL_CTX_READY &&
+                    o->state != KERNEL_CTX_RUNNING)
+                        continue;
+                ob = (uintptr_t)o->stack_base;
+                oe = ob + (uintptr_t)o->stack_size;
+                if (base < oe && ob < end)
+                        return false;
+        }
+        return true;
+}
+
+/* 创建上下文：成功返回非零句柄，失败（表满/参数非法/栈区间冲突/句柄耗尽）返回 0。 */
+kernel_ctx_t kernel_ctx_create(kernel_ctx_entry_t entry, void *arg,
+                               void *stack_base, uint64_t stack_size)
+{
+        kernel_context_t *c;
+
+        if (!initialised || !entry || !stack_range_ok(stack_base, stack_size))
+                return 0;
+
+        c = ctx_take_slot();
+        if (!c)
+                return 0;
+
+        c->entry = entry;
+        c->arg = arg;
+        c->exit_status = 0;
+        c->stack_base = stack_base;
+        c->stack_size = stack_size;
+        /* 架构层构造初始帧：对齐栈顶，设置入口。 */
+        extern void kernel_ctx_arch_init(kernel_context_t *c);
+        kernel_ctx_arch_init(c);
+        return c->id;
+}
+
+/*
+ * 创建用户上下文（C-02）：首次切换进入用户态（x86_64: CPL3 /
+ * riscv64: U 态）。kstack 是该上下文的内核栈——陷入/中断时用它。
+ * 失败（含页表构造失败）返回 0。
+ */
+kernel_ctx_t kernel_ctx_create_user(uint64_t user_rip, uint64_t user_rsp,
+                                    void *kstack_base, uint64_t kstack_size)
+{
+        kernel_context_t *c;
+
+        if (!initialised || user_rip == 0 || user_rsp == 0)
+                return 0;
+        /* 用户地址必须是低半规范地址（48 位）。 */
+        if ((user_rip >> 47) != 0 || (user_rsp >> 47) != 0)
+                return 0;
+        /* 栈区间不得回绕绕回低地址 */
+        if (!kstack_base ||
+            (uint64_t)kstack_size >
+                UINT64_MAX - (uint64_t)(uintptr_t)kstack_base)
+                return 0;
+        if (kstack_size < 256 || (kstack_size & 15u))
+                return 0;
+
+        /* 与内核栈区间不冲突（用户栈在用户空间，不参与冲突检查） */
+        if (!stack_range_ok(kstack_base, kstack_size))
+                return 0;
+
+        c = ctx_take_slot();
+        if (!c)
+                return 0;
+
+        c->entry = 0;
+        c->arg = 0;
+        c->exit_status = 0;
+        c->stack_base = kstack_base;
+        c->stack_size = kstack_size;
+        c->user_rip = user_rip;
+        c->user_rsp = user_rsp;
+        if (!arch_user_ctx_setup(c)) {
+                c->state = KERNEL_CTX_FREE;
+                c->id = 0;
+                c->flags = 0;
+                return 0;
+        }
+        c->flags |= KERNEL_CTX_F_USER;
+        return c->id;
+}
+
+bool kernel_ctx_current_is_user(void)
+{
+        return initialised && current &&
+               (current->flags & KERNEL_CTX_F_USER) != 0;
+}
+
+static kernel_context_t *lookup(kernel_ctx_t ctx);
+
+kernel_context_t *kernel_ctx_inspect(kernel_ctx_t ctx)
+{
+        return lookup(ctx);
 }
 
 static kernel_context_t *lookup(kernel_ctx_t ctx)
@@ -81,62 +236,6 @@ bool kernel_ctx_exit_status(kernel_ctx_t ctx, int *status)
         return true;
 }
 
-/*
- * 创建上下文：成功返回非零句柄，失败（表满/参数非法/栈区间
- * 冲突/句柄耗尽）返回 0。
- */
-kernel_ctx_t kernel_ctx_create(kernel_ctx_entry_t entry, void *arg,
-                               void *stack_base, uint64_t stack_size)
-{
-        uintptr_t base, end;
-
-        if (!initialised || !entry || !stack_base ||
-            stack_size < 256 || (stack_size & 15u))
-                return 0;
-        /* 栈区间不得回绕绕回低地址 */
-        if ((uint64_t)stack_size >
-            UINT64_MAX - (uint64_t)(uintptr_t)stack_base)
-                return 0;
-        base = (uintptr_t)stack_base;
-        end = base + (uintptr_t)stack_size;
-
-        /* 拒绝与任何存活上下文的栈区间重叠 */
-        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++) {
-                kernel_context_t *o = &table[i];
-                uintptr_t ob, oe;
-                if (o->state != KERNEL_CTX_READY &&
-                    o->state != KERNEL_CTX_RUNNING)
-                        continue;
-                ob = (uintptr_t)o->stack_base;
-                oe = ob + (uintptr_t)o->stack_size;
-                if (base < oe && ob < end)
-                        return 0;
-        }
-
-        if (next_id == UINT64_MAX)
-                return 0;    /* 句柄空间耗尽：不回绕复用 */
-
-        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++) {
-                kernel_context_t *c = &table[i];
-                if (c->state != KERNEL_CTX_FREE && c->state != KERNEL_CTX_EXITED)
-                        continue;
-                c->generation = next_id;
-                c->id = next_id;
-                next_id += 1;
-                c->entry = entry;
-                c->arg = arg;
-                c->exit_status = 0;
-                c->stack_base = stack_base;
-                c->stack_size = stack_size;
-                /* 架构层构造初始帧：对齐栈顶，设置入口。 */
-                extern void kernel_ctx_arch_init(kernel_context_t *c);
-                kernel_ctx_arch_init(c);
-                c->state = KERNEL_CTX_READY;
-                return c->id;
-        }
-        return 0;
-}
-
 bool kernel_ctx_switch(kernel_ctx_t ctx)
 {
         kernel_context_t *next = lookup(ctx);
@@ -152,6 +251,7 @@ bool kernel_ctx_switch(kernel_ctx_t ctx)
                 prev->state = KERNEL_CTX_READY;
         current = next;
         next->state = KERNEL_CTX_RUNNING;
+        arch_ctx_enter(next);
         kernel_ctx_switch_regs(&prev->regs, &next->regs);
         return true;
 }
@@ -167,6 +267,7 @@ void kernel_ctx_exit(int status)
                         ;
         current = &boot_ctx;
         /* 切回引导上下文；boot 的 regs 由上次 switch 保存。 */
+        arch_ctx_enter(&boot_ctx);
         kernel_ctx_switch_regs(&me->regs, &boot_ctx.regs);
         for (;;)
                 ;  /* 不可达：切回后不再恢复到已退出上下文 */

@@ -87,11 +87,11 @@
 | FM-BRAIN-EXIT-01 | 待实现 | 无 | E1+E2 | 计划：内核上下文生命周期（C-01/C-02/C-04） |
 | FM-BRAIN-READONLY-01 | 待实现 | 无 | E1+E2 | 计划：能力权限层（C-04） |
 | FM-BRAIN-REVOKE-01 | 待实现 | 无 | E1+E2 | 计划：能力撤销（C-04） |
-| FM-BRAIN-CRASH-01 | 待实现 | 无 | E1+E2 | 计划：用户态隔离与受控退出（C-02） |
+| FM-BRAIN-CRASH-01 | 已有验证（E1） | E1（双架构 QEMU） | E1+E2 | C-02：kernel_verify.c「a user syscall E_NOSYS arrives back as exit status -9」「faulting user context was terminated」「boot context kept running after the user fault」；E2 与变异脚本待补 |
 | FM-IPC-FULL-01 | 待实现 | 无 | E1+E2 | 计划：端点队列与背压（C-04 后的 IPC 阶段） |
-| FM-IPC-POINTER-01 | 待实现 | 无 | E1+E2 | 计划：受控 copy-in/out 与用户指针校验（C-02） |
+| FM-IPC-POINTER-01 | 待实现 | 无 | E1+E2 | 计划：受控 copy-in/out 与用户指针校验；当前无指针型系统调用落地，暂不实现 |
 | FM-CONTEXT-RECYCLE-01 | 已有验证（E1） | E1（双架构 QEMU） | E1+E2 | `make check`：kernel_verify.c「a reused slot gets a fresh handle」「the old handle a is still dead after reuse」「a dead context cannot be switched to again」；世代耗尽退休路径与变异脚本待补 |
-| FM-ADDRESS-SPACE-01 | 待实现 | 无 | E1+E2 | 计划：独立地址空间（C-02） |
+| FM-ADDRESS-SPACE-01 | 已有验证（E1） | E1（双架构 QEMU） | E1+E2 | C-02：每用户上下文私有页表（x86_64 四级复制内核映射；riscv64 Sv39 root[2]/root[0] 分离）+「a user page fault kills only that context」「a user write to its own code page is a page fault」；跨上下文互窥的专项探针与 E2 待补 |
 | FM-RESOURCE-LEAK-01 | 待实现 | 无 | E1+E2 | 计划：资源回收（C-02/C-03） |
 | FM-TIME-WRAP-01 | 部分验证 | E1+E2（事件窗口回绕、任务时间回退） | E1+E2（等待/唤醒回绕） | 已覆盖：base/verify.c「a window that wraps the clock counter is rejected」+ test_timed.c「time rollback leaves the timed state untouched」+ 变异 `wrapped-deadline`；待实现：端点等待与定时器唤醒的回绕路径（C-03） |
 
