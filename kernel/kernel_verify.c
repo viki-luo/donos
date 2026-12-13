@@ -697,7 +697,7 @@ unsigned kernel_verify(void)
 
         /* ---- R3. 位置任务自治：大脑提交一次目标，执行层自己驱动到达 ---- */
         {
-                wire_t w = object_plug(99, 1000000ULL);   /* 1 ms 周期 */
+                wire_t w = object_plug(99, 5000000ULL);   /* 5 ms 周期 */
                 kernel_task_t task;
                 object_state_t st;
                 u64 now = object_now_ns();
@@ -707,19 +707,25 @@ unsigned kernel_verify(void)
 
                 check("position-task object plugs", w != WIRE_NONE);
 
-                /* 目标 2.0 m；容差 0.01 m；最大速率 1 m/s（Q32.32）。
-                 * bang-bang：约 2 s 纯行程，2000 个周期内必然收敛。 */
-                motion_fixed_t target = 2LL << 32;
+                /*
+                 * 目标 1.0 m；容差 0.01 m；最大速率 1 m/s（Q32.32）。
+                 * bang-bang：约 1 s 纯行程 ≈ 200 个周期。
+                 * 参数受两约束夹着：每步位移（rate × period）必须小于
+                 * 容差，否则 bang-bang 会在目标两侧永久振荡；
+                 * 周期又必须大到 CI 的慢速 QEMU 能在门禁窗口内跑完
+                 * （1 ms × 3000 迭代曾把 CI 拖过 45 分钟）。
+                 */
+                motion_fixed_t target = 1LL << 32;
                 motion_fixed_t tol    = 42949673LL;   /* 0.01 m */
                 motion_fixed_t rate   = 1LL << 32;    /* 1 m/s */
 
                 kernel_task_init(&task);
                 check("position task accepted",
-                      kernel_task_start(&task, w, 1000000ULL,
+                      kernel_task_start(&task, w, 5000000ULL,
                                         target, tol, rate));
 
-                for (unsigned i = 0; i < 3000 && !kernel_task_done(&task); i++) {
-                        now += 1000000ULL;
+                for (unsigned i = 0; i < 600 && !kernel_task_done(&task); i++) {
+                        now += 5000000ULL;
                         kernel_task_step(&task, now);
                         object_run(now, &stepped);
                 }
