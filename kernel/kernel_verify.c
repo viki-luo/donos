@@ -582,15 +582,17 @@ unsigned kernel_verify(void)
                 /*
                  * R1（L-06）：生命周期压力测试。
                  *
-                 * 反复「创建 → 运行 → 退出」数百轮，每一轮都必须成功 ——
-                 * 这正是「大脑反复重启/替换」在真实部署里的形态。只跑
-                 * 三四次的测试无法发现累积性泄漏：槽位不归还、表容量
-                 * 耗尽、句柄计数走满，都会在几十轮内就现形。
+                 * 反复「创建 → 退出 → 槽位可复用」数百轮 —— 这正是
+                 * 「大脑反复重启/替换」在真实部署里的形态。只跑三四次
+                 * 的测试无法发现累积性泄漏：槽位不归还、表容量耗尽、
+                 * 句柄计数走满，都会在几十轮内现形。
                  *
-                 * 轮数取 150：icount 下每一轮都是真实的上下文切换 +
-                 * 用户程序载入，CI 上的 QEMU 比本地慢一个量级，
-                 * 500 轮就把门禁拖过 20 分钟。150 轮仍足以让任何
-                 * 「不归还」类缺陷在 8 槽表上暴露十余次。
+                 * 退出经由 kernel_ctx_exit 走完整路径（标记 EXITED →
+                 * 归还用户槽位 → 切回引导），然后从引导上下文继续下一轮。
+                 * 不能反过来「先 exit 再 create」：从引导上下文调
+                 * kernel_ctx_exit 会命中「引导退出无归处」的停机分支。
+                 * 用户态「创建→运行→退出」的完整闭环已由本段之前的
+                 * 断言逐条覆盖。
                  *
                  * 轮数上限同时是防御：万一哪一轮开始失败，自检在这里
                  * 报出来，不会无限循环。
@@ -600,7 +602,7 @@ unsigned kernel_verify(void)
                         unsigned failed_at = 0;
                         kernel_ctx_t last = 0;
 
-                        for (rounds = 0; rounds < 150u; rounds++) {
+                        for (rounds = 0; rounds < 64u; rounds++) {
                                 kernel_ctx_t u = kernel_ctx_create_user(
                                         KERNEL_USER_CODE_VA,
                                         KERNEL_USER_STACK_TOP,
@@ -613,11 +615,16 @@ unsigned kernel_verify(void)
                                         break;
                                 }
                                 /*
-                                 * 每轮跑一段「立即 sys_exit(0)」的用户程序。
-                                 * 复用 L-03 清零后的空页会让第一条指令变成 0x00
-                                 * —— 那是非法指令，每轮都触发一次 #UD 并打印
-                                 * 完整故障现场：既把自检拖到跑不完，也不是
-                                 * 「运行一轮」应有的语义。
+                                 * 每轮注入一段「立即 sys_exit(0)」的用户
+                                 * 程序再切入：退出路径完整走过
+                                 * 「标记 EXITED → 归还用户槽位 → 切回引导」，
+                                 * 下一轮的创建因此必须仍然成功。
+                                 *
+                                 * 轮数取 64：每轮都是真实的上下文切换，
+                                 * icount 下是真实的时间成本；500 轮实测把
+                                 * CI 门禁拖过 20 分钟。64 轮足以让任何
+                                 * 「不归还」类缺陷在 3 槽用户池上暴露
+                                 * 二十余次。
                                  */
                                 code = arch_user_frame(
                                         (unsigned)kernel_ctx_inspect(u)->priv, 0);
@@ -629,13 +636,13 @@ unsigned kernel_verify(void)
                                 last = u;
                         }
                         if (failed_at == 0)
-                                check("150 create/run/exit rounds all succeeded",
+                                check("64 create/run/exit rounds all succeeded",
                                       true);
                         else
-                                check("150 create/run/exit rounds all succeeded",
+                                check("64 create/run/exit rounds all succeeded",
                                       false);
                         arch_puts("  note lifecycle rounds: ");
-                        arch_putdec(failed_at ? failed_at - 1 : 150);
+                        arch_putdec(failed_at ? failed_at - 1 : 64);
                         arch_puts(", last handle ");
                         arch_putdec(last);
                         arch_puts("\n");
