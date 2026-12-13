@@ -105,6 +105,7 @@ static kernel_context_t *ctx_take_slot(void)
                 c->user_rip = 0;
                 c->user_rsp = 0;
                 c->priv = 0;
+                c->run_ticks = 0;
                 return c;
         }
         return 0;
@@ -288,6 +289,9 @@ bool kernel_ctx_switch(kernel_ctx_t ctx)
                 prev->state = KERNEL_CTX_READY;
         current = next;
         next->state = KERNEL_CTX_RUNNING;
+        /* R2：切入一个上下文时清零它的节拍计数——看门狗只惩罚
+         * 「连续若干个节拍从未让出」的用户上下文。 */
+        next->run_ticks = 0;
         arch_ctx_enter(next);
 
         arch_int_set(irq_was);
@@ -341,4 +345,34 @@ void kernel_ctx_exit(int status)
         kernel_ctx_switch_regs(&me->regs, &boot_ctx.regs);
         for (;;)
                 ;  /* 不可达：切回后不再恢复到已退出上下文 */
+}
+
+/*
+ * R2：定时器节拍回调（每个 tick 调一次，架构无关）。
+ *
+ * 监视当前上下文：如果是一个用户上下文且已连续占用
+ * KERNEL_CTX_WATCHDOG_TICKS 个节拍而没有退出或让出，就按失控处理——
+ * 强制退出该用户上下文（状态码 KERNEL_CTX_EXIT_WATCHDOG），
+ * 执行服务（引导上下文）回到主循环继续物件推进。
+ *
+ * 这段代码跑在中断上下文，只做「查表 + 两条状态写 + 跳转」，
+ * 不分配、不拿锁、不返回。与用户故障终止共用同一条退出路径，
+ * 因此栈/页表/句柄的清理语义与普通用户退出完全一致。
+ */
+void kernel_ctx_user_tick(void)
+{
+        kernel_context_t *me = current;
+
+        if (me == NULL || me == &boot_ctx)
+                return;
+        if (!(me->flags & KERNEL_CTX_F_USER))
+                return;
+        if (me->state != KERNEL_CTX_RUNNING)
+                return;
+        me->run_ticks += 1;
+        if (me->run_ticks < KERNEL_CTX_WATCHDOG_TICKS)
+                return;
+
+        /* 失控用户上下文：强制退出。离开用户态后 boot 循环继续。 */
+        kernel_ctx_exit(KERNEL_CTX_EXIT_WATCHDOG);
 }

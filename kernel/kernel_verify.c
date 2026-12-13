@@ -133,6 +133,18 @@ static const u8 CODE_U_REGS[] = {
 };
 #endif
 
+#if defined(__x86_64__)
+/* R2 死循环：jmp 自身 —— 永不退出。 */
+static const u8 CODE_U_LOOP[] = {
+        0xEB, 0xFE                                /* jmp $ (短相对 -2) */
+};
+#elif defined(__riscv)
+/* R2 死循环：jal x0, 0（跳转到自身）——永不退出。 */
+static const u8 CODE_U_LOOP[] = {
+        0x6F, 0x00, 0x00, 0x00                   /* j 0（jal x0, imm=0） */
+};
+#endif
+
 static void check(const char *what, bool ok)
 {
         arch_puts("  ");
@@ -646,6 +658,37 @@ unsigned kernel_verify(void)
                         arch_puts(", last handle ");
                         arch_putdec(last);
                         arch_puts("\n");
+                }
+
+                /*
+                 * R2（S-05/S-07）：失控用户上下文被系统强制退出。
+                 *
+                 * 注入一个死循环用户程序，它永远不会自愿让出：看门狗
+                 * 必须在 KERNEL_CTX_WATCHDOG_TICKS（50 个节拍 ≈ 0.5 s）
+                 * 内把它强制退出，退出码与普通的 sys_exit(0) 区分开。
+                 * 退出后引导上下文继续跑，tick 继续推进 —— 这是
+                 * 「大脑死循环不能拖停执行服务」的最小可证证据。
+                 */
+                {
+                        kernel_ctx_t rogue = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        void *code = rogue ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(rogue)->priv, 0) : 0;
+                        uint64_t t0 = arch_ticks();
+                        uint64_t t1 = 0;
+
+                        for (unsigned k = 0; code && k < sizeof CODE_U_LOOP; k++)
+                                ((u8 *)code)[k] = CODE_U_LOOP[k];
+
+                        kernel_ctx_switch(rogue);
+                        check("a runaway user context was terminated by the watchdog",
+                              rogue != 0 && !kernel_ctx_alive(rogue));
+                        check("the watchdog kill used its own exit status (124)",
+                              kernel_ctx_exit_status(rogue, &ustat) &&
+                              ustat == KERNEL_CTX_EXIT_WATCHDOG);
+                        check("ticks keep advancing after a runaway was killed",
+                              wait_tick_advances(&t1) && t1 >= t0);
                 }
         }
 #endif

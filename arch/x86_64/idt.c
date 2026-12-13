@@ -322,11 +322,18 @@ void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
         if (vector >= 32 && vector < 48) {
                 u32 irq = (u32)(vector - 32);
 
-                if (irq == 0)
-                        tick_count++;
-
+                /* EOI 必须先于看门狗回调：回调可能因失控用户而**不返回**
+                 * （经 kernel_ctx_exit 切回引导）。若先跳走再补 EOI，
+                 * PIC 会一直停在 in-service 状态，后续定时器不再触发，
+                 * 执行服务随后饿死。 */
                 if (irq >= 8)
                         arch_outb(PIC2_CMD, PIC_EOI);
                 arch_outb(PIC1_CMD, PIC_EOI);
+
+                if (irq == 0) {
+                        tick_count++;
+                        /* R2：看门狗——失控用户上下文的强制退出。 */
+                        kernel_ctx_user_tick();
+                }
         }
 }

@@ -67,6 +67,12 @@ typedef struct {
         uint64_t user_rsp;
         uint32_t flags;
         uint64_t priv;          /* 架构私有：用户上下文 = 页表池槽位（+1） */
+        /*
+         * R2（S-05/S-07）：该上下文自进入以来连续占用的定时器节拍数。
+         * 用户上下文每累积足够多未被让出的节拍，说明它在死循环；
+         * 守门狗会把它强制退出。离开用户态（切回引导）时清零。
+         */
+        uint64_t run_ticks;
 } kernel_context_t;
 
 /* 初始化上下文表。 */
@@ -106,8 +112,21 @@ void arch_int_set(uint64_t on);
 /* 当前 CPU 是否仍运行在内核地址空间上（退出用户上下文后必须为真）。 */
 bool arch_on_kernel_paging_root(void);
 
+/* R2：自进入后连续占用的定时器节拍数上限，超过即判为失控并强制退出。 */
+#define KERNEL_CTX_WATCHDOG_TICKS 50u
+/* R2：失控用户上下文被系统强制退出时的状态码。 */
+#define KERNEL_CTX_EXIT_WATCHDOG 124
+
 /* 切换到 ctx。返回 false 表示句柄无效/已退出。 */
 bool kernel_ctx_switch(kernel_ctx_t ctx);
+
+/*
+ * R2：定时器节拍回调（每个 tick 调一次，架构无关）。
+ * 监视当前上下文：如果是一个用户上下文且已连续占用
+ * KERNEL_CTX_WATCHDOG_TICKS 个节拍而没有退出或让出，
+ * 就按失控处理——强制退出该用户上下文，执行服务回到引导上下文。
+ */
+void kernel_ctx_user_tick(void);
 
 /* 当前上下文句柄；0 表示引导上下文（主循环）。 */
 kernel_ctx_t kernel_ctx_current(void);

@@ -236,7 +236,12 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
                 if (code == IRQ_S_TIMER) {
                         tick_count++;
                         next_cmp += tick_cycles;
+                        /* 必须先重装下一次比较值再调用看门狗：它可能
+                         * 因失控用户而不返回（经 kernel_ctx_exit 切回
+                         * 引导）。否则下一次定时器永不触发，执行服务饿死。 */
                         timer_set(next_cmp);
+                        /* R2：看门狗——失控用户上下文的强制退出。 */
+                        kernel_ctx_user_tick();
                         return sepc;
                 }
 
