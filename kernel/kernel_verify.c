@@ -30,6 +30,8 @@ extern bool arch_on_kernel_paging_root(void);
 
 static unsigned failures;
 
+/* R3：位置任务引擎（执行服务自治） */
+#include "task.h"
 /* ---- C-02 用户态测试用的用户程序字节码 ---- */
 #if defined(__x86_64__)
 /* int 0x80 未定义调用号 → eax=-9(E_NOSYS)；随后 sys_exit(eax→edi)。 */
@@ -692,6 +694,58 @@ unsigned kernel_verify(void)
                 }
         }
 #endif
+
+        /* ---- R3. 位置任务自治：大脑提交一次目标，执行层自己驱动到达 ---- */
+        {
+                wire_t w = object_plug(99, 1000000ULL);   /* 1 ms 周期 */
+                kernel_task_t task;
+                object_state_t st;
+                u64 now = object_now_ns();
+                u32 stepped = 0;
+                bool reached = false;
+                bool known = false;
+
+                check("position-task object plugs", w != WIRE_NONE);
+
+                /* 目标 2.0 m；容差 0.01 m；最大速率 1 m/s（Q32.32）。
+                 * bang-bang：约 2 s 纯行程，2000 个周期内必然收敛。 */
+                motion_fixed_t target = 2LL << 32;
+                motion_fixed_t tol    = 42949673LL;   /* 0.01 m */
+                motion_fixed_t rate   = 1LL << 32;    /* 1 m/s */
+
+                kernel_task_init(&task);
+                check("position task accepted",
+                      kernel_task_start(&task, w, 1000000ULL,
+                                        target, tol, rate));
+
+                for (unsigned i = 0; i < 3000 && !kernel_task_done(&task); i++) {
+                        now += 1000000ULL;
+                        kernel_task_step(&task, now);
+                        object_run(now, &stepped);
+                }
+
+                known = object_state(w, &st);
+                if (known) {
+                        motion_fixed_t err = st.position[0] > target
+                                ? st.position[0] - target
+                                : target - st.position[0];
+                        reached = err <= tol;
+                }
+
+                check("the executor drove the task to its target on its own",
+                      kernel_task_done(&task) && reached && known);
+
+                /* 行程真实发生过：位置严格为正（不是命令被拒的假完成） */
+                check("the object actually advanced while the task ran",
+                      known && st.position[0] > 0);
+
+                /* 大脑不再提供任何输入后依然保持：命令已归零 */
+                check("the task ends with the commanded motion at zero",
+                      object_commanded_is_zero(w));
+
+                /* 摘除物件：不留活物干扰后面的容量/长期运行基准 */
+                object_unplug(w);
+        }
 
         /* ---- 7. 容量上限：一直创建直到表满 ---- */
         kernel_ctx_t made[KERNEL_CONTEXT_MAX];
