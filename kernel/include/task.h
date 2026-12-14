@@ -15,6 +15,14 @@
 #include "../../base/include/base.h"
 #include "../../base/include/object.h"
 
+typedef enum {
+        KERNEL_TASK_FAULT_NONE = 0,
+        KERNEL_TASK_FAULT_STALL,       /* 有反馈但位置长期不前进：堵转 */
+        KERNEL_TASK_FAULT_FEEDBACK,    /* 编码器/反馈失效 */
+        KERNEL_TASK_FAULT_TIMEOUT,     /* 整体执行超时 */
+        KERNEL_TASK_FAULT_LIMIT        /* 目标越过自述行程限位 */
+} kernel_task_fault_t;
+
 typedef struct {
         wire_t       wire;          /* WIRE_NONE = 空闲 */
         u64          period_ns;     /* 任务执行周期（与物件周期一致） */
@@ -23,6 +31,25 @@ typedef struct {
         motion_fixed_t max_rate;    /* 最大速率，Q32.32 m/s */
         unsigned     settle;        /* 已连续到位多少个周期 */
         bool         done;
+
+        /* R4：可选本地保护配置；三项全零时保持 R3 行为。 */
+        u64 task_timeout_ns;
+        u64 stall_timeout_ns;
+        u64 max_sample_age_ns;
+
+        /* R4：运行证据与故障锁存。 */
+        u64 started_at_ns;
+        u64 last_progress_ns;
+        motion_fixed_t last_position;
+        bool have_position;
+        kernel_task_fault_t fault;
+
+        /* R4：停止请求与停止确认是两件不同的事。 */
+        bool stop_requested;
+        u64 stop_requested_at_ns;
+        bool stop_confirmed;
+        u64 stop_confirmed_at_ns;
+        bool stop_unconfirmed;
 } kernel_task_t;
 
 void kernel_task_init(kernel_task_t *t);
@@ -41,5 +68,15 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns);
 
 /* 该轴是否已到达目标并保持停止。 */
 bool kernel_task_done(const kernel_task_t *t);
+
+/* R4：开启本地保护；0 表示该项不限。可在 start 前或后调用。 */
+bool kernel_task_set_safety(kernel_task_t *t, u64 task_timeout_ns,
+                            u64 stall_timeout_ns, u64 max_sample_age_ns);
+
+kernel_task_fault_t kernel_task_fault(const kernel_task_t *t);
+bool kernel_task_aborted(const kernel_task_t *t);
+bool kernel_task_stop_requested(const kernel_task_t *t);
+bool kernel_task_stop_confirmed(const kernel_task_t *t);
+bool kernel_task_stop_unconfirmed(const kernel_task_t *t);
 
 #endif /* DONOS_KERNEL_TASK_H */

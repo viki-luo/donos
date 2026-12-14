@@ -22,16 +22,18 @@
 #define BRAINLINK_CKSUM     2u
 #define BRAINLINK_MAX_PAYLOAD 32u
 #define BRAINLINK_MAX_FRAME (BRAINLINK_HDR + BRAINLINK_MAX_PAYLOAD + BRAINLINK_CKSUM)
+/* 半包接收 idle 上限；超时只拒绝当前残帧，不触碰已受理任务。 */
+#define BRAINLINK_RX_TIMEOUT_NS 100000000ULL
 
 /* 帧 type（大脑 → DONos） */
-#define BL_REQ_TASK   0x01u   /* 载荷 24B：request_id, target, tol, rate, period_ns */
+#define BL_REQ_TASK   0x01u   /* 载荷 32B：request_id, target, tol, rate, period_ns */
 #define BL_REQ_QUERY  0x02u   /* 载荷 0B */
 #define BL_REQ_CANCEL 0x03u   /* 载荷 0B */
 
 /* 帧 type（DONos → 大脑） */
 #define BL_RSP_ACCEPT 0x81u   /* 载荷 4B：request_id */
-#define BL_RSP_REJECT 0x82u   /* 载荷 6B：request_id, reason */
-#define BL_RSP_STATUS 0x83u   /* 载荷 12B：request_id, done, position, cmd_is_zero */
+#define BL_RSP_REJECT 0x82u   /* 载荷 6B：request_id, len_seen, reason */
+#define BL_RSP_STATUS 0x83u   /* 载荷 12B：request_id, done, cmd_zero, reserved, position_m */
 
 /* REJECT reason */
 #define BL_REJ_BAD_VER   1u
@@ -40,6 +42,7 @@
 #define BL_REJ_BAD_TYPE  4u
 #define BL_REJ_BAD_LEN   5u
 #define BL_REJ_BAD_PARAM 6u
+#define BL_REJ_RX_TIMEOUT 7u
 
 typedef struct {
         wire_t       axis;           /* 本链路控制的轴（内核自持物件） */
@@ -53,6 +56,7 @@ typedef struct {
                                      /* 校验两字节也暂存在这里，避免越界 */
         unsigned rx_got;             /* 已收帧内字节数 */
         u16      rx_sum;             /* 头+载荷累计和 */
+        u64      rx_last_ns;         /* 最近一个接收字节的执行时刻 */
 } kernel_brainlink_t;
 
 /* axis 是内核自持的演示轴接线（大脑不选轴——C-04 之前只有一根）。 */

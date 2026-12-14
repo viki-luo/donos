@@ -43,6 +43,8 @@ mandatory; see [docs/CONTRIBUTING.md](CONTRIBUTING.md).*
    *The real path from the PVH 32-bit entry to a 64-bit kernel.*
 4. **[assessment.md](assessment.md)** — 已实测的数字，以及**明确没有做到的事**。
    *Measured numbers, and an explicit list of what is **not** done.*
+5. **[brain-link.md](brain-link.md)** / **[brain-link.en.md](brain-link.en.md)** — 外部大脑协议、断线自主与停止确认边界。
+   *External-brain protocol, autonomy after disconnect, and stop-confirmation boundaries.*
 
 ## 文档的诚实性要求 / Honesty requirement for docs
 

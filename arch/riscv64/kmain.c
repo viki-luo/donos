@@ -21,6 +21,7 @@
 #if DONOS_SELFTEST
 /* kernel/kernel_verify.c（仅自检构建链接） */
 unsigned kernel_verify(void);
+#include "../../kernel/include/brainlink.h"
 #endif
 
 /* 打印 Q32.32，带三位小数且保留符号（只打整数会把 -0.5 打成「-0」） */
@@ -136,6 +137,18 @@ void kernel_main(u64 hartid, u64 dtb)
          */
         wire_t carriage = object_plug(2, STEP_NS);
 
+#if DONOS_SELFTEST
+        /* R3/R4：外部大脑轴；链路只在主循环轮询，绝不阻塞执行服务。 */
+        wire_t brain_axis = object_plug(90, STEP_NS);
+        kernel_brainlink_t external_brain;
+
+        kernel_brainlink_init(&external_brain, brain_axis);
+        kernel_task_set_safety(&external_brain.task,
+                               30ULL * 1000000000ULL,
+                               5ULL * 1000000000ULL,
+                               3 * STEP_NS);
+#endif
+
         brain_t *cruise = brain_cruise(carriage, STEP_NS);
         brain_t *active = cruise;
         bool did_swap = false;
@@ -216,6 +229,11 @@ void kernel_main(u64 hartid, u64 dtb)
                         arch_puts("  [live] execution clock refused this "
                                   "instant; no object was advanced\n");
                 }
+
+#if DONOS_SELFTEST
+                kernel_brainlink_poll(&external_brain, object_now_ns());
+                kernel_task_step(&external_brain.task, object_now_ns());
+#endif
 
                 /* 大脑在跑：读现场 → base_apply。基座不知道它是谁 */
                 if (active != 0)

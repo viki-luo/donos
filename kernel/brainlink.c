@@ -49,6 +49,7 @@ void kernel_brainlink_init(kernel_brainlink_t *b, wire_t axis)
         b->rx_state = 0;
         b->rx_got = 0;
         b->rx_sum = 0;
+        b->rx_last_ns = 0;
 }
 
 static void reply(kernel_brainlink_t *b, u8 type, u8 seq,
@@ -140,8 +141,10 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
                 st32(out, b->last_request);
                 out[4] = (u8)(kernel_task_done(&b->task) ? 1 : 0);
                 out[5] = (u8)(object_commanded_is_zero(b->task.wire) ? 1 : 0);
+                out[6] = 0;
+                out[7] = 0;
                 if (object_state(b->task.wire, &st))
-                        st32(out + 8, (u32)st.position[0]);
+                        st32(out + 8, (u32)(st.position[0] >> 32));
                 else
                         st32(out + 8, 0);
                 reply(b, BL_RSP_STATUS, seq, out, 12);
@@ -152,13 +155,35 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
         return 1;
 }
 
+static unsigned expire_rx(kernel_brainlink_t *b, u64 now_ns)
+{
+        u8 seq = 0;
+
+        if (b->rx_last_ns == 0 ||
+            (b->rx_state == 0 && b->rx_got == 0) ||
+            now_ns < b->rx_last_ns ||
+            now_ns - b->rx_last_ns <= BRAINLINK_RX_TIMEOUT_NS)
+                return 0;
+
+        if (b->rx_got >= 3 || b->rx_state != 0)
+                seq = b->hdr[2];
+        reject(b, seq, 0, b->hdr[3], BL_REJ_RX_TIMEOUT);
+        b->rx_state = 0;
+        b->rx_got = 0;
+        b->rx_sum = 0;
+        b->rx_last_ns = 0;
+        return 1;
+}
+
 unsigned kernel_brainlink_feed(kernel_brainlink_t *b, u64 now_ns,
                                const u8 *bytes, unsigned n)
 {
-        unsigned acted = 0;
+        unsigned acted = expire_rx(b, now_ns);
 
         for (unsigned i = 0; i < n; i++) {
                 u8 c = bytes[i];
+
+                b->rx_last_ns = now_ns;
 
                 if (b->rx_state == 0) {
                         if (b->rx_got == 0) {
@@ -175,6 +200,7 @@ unsigned kernel_brainlink_feed(kernel_brainlink_t *b, u64 now_ns,
                                 reject(b, b->hdr[2], 0, b->hdr[3],
                                        BL_REJ_OVERSIZE);
                                 b->rx_got = 0;
+                                b->rx_last_ns = 0;
                                 acted++;
                                 continue;
                         }
@@ -200,6 +226,7 @@ unsigned kernel_brainlink_feed(kernel_brainlink_t *b, u64 now_ns,
 
                         b->rx_state = 0;
                         b->rx_got = 0;
+                        b->rx_last_ns = 0;
                         if (!ok) {
                                 reject(b, b->hdr[2],
                                        b->hdr[3] >= 4 ? ld32(b->payload) : 0,
@@ -217,6 +244,7 @@ unsigned kernel_brainlink_poll(kernel_brainlink_t *b, u64 now_ns)
 {
         u8 buf[16];
         unsigned n = 0;
+        unsigned acted = expire_rx(b, now_ns);
 
         while (n < sizeof buf) {
                 int c = arch_trychar();
@@ -226,6 +254,6 @@ unsigned kernel_brainlink_poll(kernel_brainlink_t *b, u64 now_ns)
                 buf[n++] = (u8)c;
         }
         if (n)
-                return kernel_brainlink_feed(b, now_ns, buf, n);
-        return 0;
+                return acted + kernel_brainlink_feed(b, now_ns, buf, n);
+        return acted;
 }

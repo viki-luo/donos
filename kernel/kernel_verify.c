@@ -33,6 +33,8 @@ static unsigned failures;
 /* R3：位置任务引擎（执行服务自治） */
 #include "task.h"
 #include "brainlink.h"
+#include "../../base/include/motion_device.h"
+#include "../../base/include/fixed.h"
 /* ---- C-02 用户态测试用的用户程序字节码 ---- */
 #if defined(__x86_64__)
 /* int 0x80 未定义调用号 → eax=-9(E_NOSYS)；随后 sys_exit(eax→edi)。 */
@@ -294,6 +296,69 @@ static void ctx_entry_return(void *arg)
 static uint8_t stack_a[4096] __attribute__((aligned(16)));
 static uint8_t stack_b[4096] __attribute__((aligned(16)));
 static uint8_t stacks[KERNEL_CONTEXT_MAX + 1][1024] __attribute__((aligned(16)));
+
+/* R4 故障注入设备：命令、反馈和积分彼此独立，绝不用命令冒充实测。 */
+typedef struct {
+        object_state_t state;
+        motion_fixed_t command;
+        u64 last_sample_ns;
+        bool sample_ok;
+        bool integrate;
+} r4_plant_t;
+
+static bool r4_set_velocity(void *ctx, const motion_fixed_t linear[3],
+                            const motion_fixed_t angular[3])
+{
+        r4_plant_t *p = (r4_plant_t *)ctx;
+
+        (void)angular;
+        p->command = linear[0];
+        return true;
+}
+
+static bool r4_sample_at(void *ctx, u64 now_ns, object_state_t *out)
+{
+        r4_plant_t *p = (r4_plant_t *)ctx;
+
+        if (!p->sample_ok)
+                return false;
+        if (p->integrate && p->last_sample_ns && now_ns > p->last_sample_ns) {
+                motion_fixed_t dt, delta;
+
+                if (motion_sample_interval(now_ns - p->last_sample_ns, &dt) &&
+                    fixed_mul_checked(p->command, dt, &delta) == FIXED_OK)
+                        p->state.position[0] += delta;
+        }
+        p->last_sample_ns = now_ns;
+        {
+                motion_fixed_t *dst = (motion_fixed_t *)out;
+                const motion_fixed_t *src =
+                        (const motion_fixed_t *)&p->state;
+
+                for (unsigned i = 0;
+                     i < sizeof(*out) / sizeof(motion_fixed_t); i++)
+                        dst[i] = src[i];
+        }
+        out->linear[0] = p->command;
+        return true;
+}
+
+static const motion_device_ops_t r4_ops = {
+        .set_velocity = r4_set_velocity,
+        .sample = 0,
+        .sample_at = r4_sample_at,
+};
+
+static void r4_plant_init(r4_plant_t *p, bool sample_ok, bool integrate)
+{
+        unsigned i;
+        u8 *raw = (u8 *)p;
+
+        for (i = 0; i < sizeof(*p); i++)
+                raw[i] = 0;
+        p->sample_ok = sample_ok;
+        p->integrate = integrate;
+}
 
 unsigned kernel_verify(void)
 {
@@ -858,8 +923,194 @@ unsigned kernel_verify(void)
                 check("an oversize frame is refused and resyncs",
                       kernel_task_done(&bl.task));
 
+                /* 7) 半包超时：只丢弃残帧；后续合法查询可重新同步。 */
+                BL_BUILD_TASK(f, 13, 1LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 9);
+                n = kernel_brainlink_feed(&bl,
+                                          now + BRAINLINK_RX_TIMEOUT_NS + 1,
+                                          f, 0);
+                check("an incomplete frame expires without changing the task",
+                      n == 1 && kernel_task_done(&bl.task));
+                half[0] = 1; half[1] = 0x02; half[2] = 12; half[3] = 0;
+                half[4] = 15; half[5] = 0;  /* sum = 1+2+12 */
+                n = kernel_brainlink_feed(&bl, now, half, 6);
+                check("the link accepts a valid frame after an RX timeout",
+                      n == 1);
+
                 object_unplug(axis);
 #undef BL_BUILD_TASK
+        }
+
+        /* ---- R4. 本地保护：故障中止、停止请求与停止确认分离 ---- */
+        {
+                const u64 period = 5000000ULL;
+                const motion_fixed_t rate = 1LL << 32;
+                const motion_fixed_t tol = 42949673LL;
+                u32 stepped = 0;
+
+                /* 正常任务：新鲜反馈下到位，零速采样确认停止。 */
+                {
+                        wire_t w = object_plug(97, period);
+                        r4_plant_t plant;
+                        kernel_task_t task;
+                        u64 now;
+
+                        r4_plant_init(&plant, true, true);
+                        object_attach_device(w, &r4_ops, &plant);
+                        kernel_task_init(&task);
+                        now = object_now_ns();
+                        kernel_task_start(&task, w, period, 21474836LL,
+                                          tol, rate);
+                        kernel_task_set_safety(&task, 100 * period,
+                                               50 * period, 5 * period);
+                        for (unsigned i = 0; i < 100 &&
+                             !kernel_task_done(&task); i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        now += period;
+                        kernel_task_step(&task, now);
+                        object_run(now, &stepped);
+                        kernel_task_step(&task, now);
+                        check("a fresh-feedback task finishes without a fault",
+                              kernel_task_done(&task) &&
+                              kernel_task_fault(&task) == KERNEL_TASK_FAULT_NONE);
+                        check("a normal stop is requested and feedback-confirmed",
+                              kernel_task_stop_requested(&task) &&
+                              kernel_task_stop_confirmed(&task) &&
+                              !kernel_task_stop_unconfirmed(&task));
+                        object_unplug(w);
+                }
+
+                /* 堵转：反馈一直新鲜，但位置不前进；随后零速反馈可确认。 */
+                {
+                        wire_t w = object_plug(96, period);
+                        r4_plant_t plant;
+                        kernel_task_t task;
+                        u64 now;
+
+                        r4_plant_init(&plant, true, false);
+                        object_attach_device(w, &r4_ops, &plant);
+                        kernel_task_init(&task);
+                        now = object_now_ns();
+                        kernel_task_start(&task, w, period, 1LL << 32,
+                                          tol, rate);
+                        kernel_task_set_safety(&task, 100 * period,
+                                               3 * period, 5 * period);
+                        for (unsigned i = 0; i < 12 &&
+                             !kernel_task_aborted(&task); i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        check("a stalled axis aborts with the stall reason",
+                              kernel_task_fault(&task) ==
+                              KERNEL_TASK_FAULT_STALL);
+                        check("a stall abort issues a stop request",
+                              kernel_task_stop_requested(&task));
+                        now += period;
+                        object_run(now, &stepped);
+                        kernel_task_step(&task, now);
+                        check("a fresh zero sample confirms the stall stop",
+                              kernel_task_stop_confirmed(&task) &&
+                              !kernel_task_stop_unconfirmed(&task));
+                        object_unplug(w);
+                }
+
+                /* 反馈失效：中止任务；旧数据不能证明已经停止。 */
+                {
+                        wire_t w = object_plug(95, period);
+                        r4_plant_t plant;
+                        kernel_task_t task;
+                        u64 now;
+
+                        r4_plant_init(&plant, false, false);
+                        object_attach_device(w, &r4_ops, &plant);
+                        kernel_task_init(&task);
+                        now = object_now_ns();
+                        kernel_task_start(&task, w, period, 1LL << 32,
+                                          tol, rate);
+                        kernel_task_set_safety(&task, 100 * period,
+                                               10 * period, 3 * period);
+                        for (unsigned i = 0; i < 8 &&
+                             !kernel_task_aborted(&task); i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        check("lost feedback aborts with the feedback reason",
+                              kernel_task_fault(&task) ==
+                              KERNEL_TASK_FAULT_FEEDBACK);
+                        check("feedback loss requests stop but cannot confirm it",
+                              kernel_task_stop_requested(&task) &&
+                              !kernel_task_stop_confirmed(&task));
+                        now += 3 * period;
+                        kernel_task_step(&task, now);
+                        check("stale feedback leaves the stop unconfirmed",
+                              kernel_task_stop_unconfirmed(&task));
+                        object_unplug(w);
+                }
+
+                /* 整体超时：即使反馈正常，也不能无限执行。 */
+                {
+                        wire_t w = object_plug(94, period);
+                        r4_plant_t plant;
+                        kernel_task_t task;
+                        u64 now;
+
+                        r4_plant_init(&plant, true, true);
+                        object_attach_device(w, &r4_ops, &plant);
+                        kernel_task_init(&task);
+                        now = object_now_ns();
+                        kernel_task_start(&task, w, period, 1LL << 32,
+                                          tol, rate);
+                        kernel_task_set_safety(&task, 3 * period,
+                                               50 * period, 5 * period);
+                        for (unsigned i = 0; i < 8 &&
+                             !kernel_task_aborted(&task); i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        check("an overlong task aborts with the timeout reason",
+                              kernel_task_fault(&task) ==
+                              KERNEL_TASK_FAULT_TIMEOUT);
+                        now += period;
+                        object_run(now, &stepped);
+                        kernel_task_step(&task, now);
+                        check("a timeout stop can be confirmed by fresh feedback",
+                              kernel_task_stop_requested(&task) &&
+                              kernel_task_stop_confirmed(&task));
+                        object_unplug(w);
+                }
+
+                /* 行程限位：目标在受理处拒绝，不产生任何运动。 */
+                {
+                        wire_t w = object_plug(93, period);
+                        object_capability_t cap;
+                        kernel_task_t task;
+                        bool accepted;
+                        unsigned i;
+                        u8 *raw = (u8 *)&cap;
+
+                        for (i = 0; i < sizeof(cap); i++)
+                                raw[i] = 0;
+                        cap.dof = 1;
+                        cap.limit_max[0] = 2147483648LL;  /* 0.5 m */
+                        cap.max_rate[0] = rate;
+                        object_describe(w, &cap);
+                        kernel_task_init(&task);
+                        accepted = kernel_task_start(&task, w, period,
+                                                     1LL << 32, tol, rate);
+                        check("a target beyond the declared travel is refused",
+                              !accepted && kernel_task_fault(&task) ==
+                              KERNEL_TASK_FAULT_LIMIT);
+                        check("a refused over-limit target never moves",
+                              object_commanded_is_zero(w));
+                        object_unplug(w);
+                }
         }
 
         /* ---- 7. 容量上限：一直创建直到表满 ---- */

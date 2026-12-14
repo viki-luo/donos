@@ -24,6 +24,7 @@
 #if DONOS_SELFTEST
 /* kernel/kernel_verify.c（仅自检构建链接） */
 unsigned kernel_verify(void);
+#include "../../kernel/include/brainlink.h"
 #endif
 
 /* PIT 频率与每个节拍对应的纳秒数 */
@@ -194,6 +195,18 @@ void kernel_main(u32 magic, u32 info)
          */
         wire_t carriage = object_plug(2, NS_PER_TICK);
 
+#if DONOS_SELFTEST
+        /* R3/R4：外部大脑轴；链路只在主循环轮询，绝不阻塞执行服务。 */
+        wire_t brain_axis = object_plug(90, NS_PER_TICK);
+        kernel_brainlink_t external_brain;
+
+        kernel_brainlink_init(&external_brain, brain_axis);
+        kernel_task_set_safety(&external_brain.task,
+                               30ULL * 1000000000ULL,
+                               5ULL * 1000000000ULL,
+                               3 * NS_PER_TICK);
+#endif
+
         brain_t *cruise = brain_cruise(carriage, NS_PER_TICK);
         brain_t *active = cruise;
         bool did_swap = false;
@@ -258,6 +271,11 @@ void kernel_main(u32 magic, u32 info)
                         arch_puts("  [live] execution clock refused this "
                                   "instant; no object was advanced\n");
                 }
+
+#if DONOS_SELFTEST
+                kernel_brainlink_poll(&external_brain, object_now_ns());
+                kernel_task_step(&external_brain.task, object_now_ns());
+#endif
 
                 /* 运行时热插拔：每 100 ms 重扫一次总线 */
                 if (now % (TICK_HZ / 10) == 0)
