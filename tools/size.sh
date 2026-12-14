@@ -23,13 +23,14 @@ SELFTEST="${SELFTEST:-0}"
 
 if [ "$SELFTEST" = "1" ]; then
         # 自检构建是工具不是产品：C-01 的自检与测试栈涨约 32 KiB；
-        # C-02 的用户态机制（上下文/页表/TSS/用户程序与断言）再涨：
-        # x86_64 load 331,796、static 241,664；riscv64 load 252,064、
-        # static 241,664（CI 实测，见 docs/CHANGELOG.md C-02 条目）。
+        # C-02 的用户态机制（上下文/页表/TSS/用户程序与断言）再涨；
+        # R4 的故障注入与协议恢复测试继续增加证据代码：
+        # x86_64 load 352,276、static 245,760；riscv64 load 276,640、
+        # static 245,760（CI 实测）。
         # 预算按页对齐上调，仍保留余量捕捉意外膨胀。
         # 注意：两个引导路径都把 .bss 并进文件承载的 .data（x86 PVH 只
         # 映射 FileSiz>0 的段），用户帧池因此计入 load/static_ram 口径。
-        X86_LOAD_MAX=$((344 * 1024))
+        X86_LOAD_MAX=$((348 * 1024))
         X86_STATIC_MAX=$((262 * 1024))
         X86_STACK_MAX=$((64 * 1024))
         RV_LOAD_MAX=$((272 * 1024))
