@@ -29,6 +29,17 @@ static void serial_putc(char c)
         mmio_write8(UART_BASE + UART_THR, (u8)c);
 }
 
+/*
+ * R3（外部大脑链路）：非阻塞读一个接收字节；无数据返回 -1。
+ * 大脑协议轮询用它，绝不阻塞主循环（契约：执行服务不被通信阻塞）。
+ */
+int arch_trychar(void)
+{
+        if (!(mmio_read8(UART_BASE + UART_LSR) & 0x01u))
+                return -1;
+        return (int)mmio_read8(UART_BASE + UART_THR);
+}
+
 void arch_puts(const char *s)
 {
         while (*s) {

@@ -32,6 +32,7 @@ static unsigned failures;
 
 /* R3：位置任务引擎（执行服务自治） */
 #include "task.h"
+#include "brainlink.h"
 /* ---- C-02 用户态测试用的用户程序字节码 ---- */
 #if defined(__x86_64__)
 /* int 0x80 未定义调用号 → eax=-9(E_NOSYS)；随后 sys_exit(eax→edi)。 */
@@ -751,6 +752,114 @@ unsigned kernel_verify(void)
 
                 /* 摘除物件：不留活物干扰后面的容量/长期运行基准 */
                 object_unplug(w);
+        }
+
+        /* ---- R3b. 外部大脑链路：串口帧协议、去重、半包防御 ---- */
+        {
+                wire_t axis = object_plug(98, 5000000ULL);
+                kernel_brainlink_t bl;
+                u8 f[BRAINLINK_MAX_FRAME];
+                u8 half[8];
+                unsigned n;
+                u32 stepped = 0;
+                u64 now = object_now_ns();
+
+                /* 构造 BL_REQ_TASK 帧：request, target, tol, rate, period */
+#define BL_BUILD_TASK(fld, req, tgt, tol, rate, period) do {            \
+                        u8 *p_ = (fld); u16 s_ = 0; unsigned i_;        \
+                        p_[0] = 1; p_[1] = 0x01; p_[2] = 0; p_[3] = 32; \
+                        p_[4] = (u8)(req); p_[5] = (u8)((req) >> 8);    \
+                        p_[6] = (u8)((req) >> 16); p_[7] = (u8)((req) >> 24); \
+                        p_[8] = (u8)(tgt); p_[9] = (u8)((tgt) >> 8);    \
+                        p_[10] = (u8)((tgt) >> 16); p_[11] = (u8)((tgt) >> 24); \
+                        p_[12] = (u8)((tgt) >> 32); p_[13] = (u8)((tgt) >> 40); \
+                        p_[14] = (u8)((tgt) >> 48); p_[15] = (u8)((tgt) >> 56); \
+                        p_[16] = (u8)(tol); p_[17] = (u8)((tol) >> 8);  \
+                        p_[18] = (u8)((tol) >> 16); p_[19] = (u8)((tol) >> 24); \
+                        p_[20] = (u8)((tol) >> 32); p_[21] = (u8)((tol) >> 40); \
+                        p_[22] = (u8)((tol) >> 48); p_[23] = (u8)((tol) >> 56); \
+                        p_[24] = (u8)(rate); p_[25] = (u8)((rate) >> 8); \
+                        p_[26] = (u8)((rate) >> 16); p_[27] = (u8)((rate) >> 24); \
+                        p_[28] = (u8)((rate) >> 32); p_[29] = (u8)((rate) >> 40); \
+                        p_[30] = (u8)((rate) >> 48); p_[31] = (u8)((rate) >> 56); \
+                        p_[32] = (u8)(period); p_[33] = (u8)((period) >> 8); \
+                        p_[34] = (u8)((period) >> 16); p_[35] = (u8)((period) >> 24); \
+                        for (i_ = 0; i_ < 36; i_++) s_ = (u16)(s_ + p_[i_]); \
+                        p_[36] = (u8)(s_ & 0xFFu); p_[37] = (u8)(s_ >> 8); \
+                } while (0)
+
+                check("brainlink axis plugs", axis != WIRE_NONE);
+                kernel_brainlink_init(&bl, axis);
+
+                /* 1) 完整合法 TASK 帧（request=7）→ 受理，任务接线生效 */
+                BL_BUILD_TASK(f, 7, 1LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a valid task frame is accepted",
+                      bl.task.wire == axis && bl.last_request == 7);
+                kernel_task_step(&bl.task, now);
+                object_run(now, &stepped);
+                check("the accepted task drives the axis immediately",
+                      !object_commanded_is_zero(axis));
+
+                /* 2) 跑到完成；然后重发同一 request → 只回执，不重启 */
+                for (unsigned i = 0; i < 600 && !kernel_task_done(&bl.task); i++) {
+                        now += 5000000ULL;
+                        kernel_task_step(&bl.task, now);
+                        object_run(now, &stepped);
+                }
+                check("the brain-supplied task reached its target",
+                      kernel_task_done(&bl.task));
+                BL_BUILD_TASK(f, 7, 1LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a duplicate request does not restart the finished task",
+                      kernel_task_done(&bl.task) &&
+                      object_commanded_is_zero(axis));
+
+                /* 3) 新 request（=9）→ 允许重启 */
+                BL_BUILD_TASK(f, 9, 1LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a fresh request restarts the task",
+                      !kernel_task_done(&bl.task));
+                for (unsigned i = 0; i < 600 && !kernel_task_done(&bl.task); i++) {
+                        now += 5000000ULL;
+                        kernel_task_step(&bl.task, now);
+                        object_run(now, &stepped);
+                }
+
+                /* 4) 坏校验和帧：任务状态不动 */
+                BL_BUILD_TASK(f, 11, 5LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                f[4 + 32 + 1] ^= 0xFFu;               /* 破坏校验高字节 */
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a corrupted frame leaves the task untouched",
+                      kernel_task_done(&bl.task) &&
+                      object_commanded_is_zero(axis));
+
+                /* 5) 半包：先喂半个头，无任何动作；跨调用补齐后被受理 */
+                half[0] = 1; half[1] = 0x02; half[2] = 5; half[3] = 0;
+                half[4] = 8; half[5] = 0;      /* 校验 = 1+2+5+0 = 8 */
+                n = kernel_brainlink_feed(&bl, now, half, 2);
+                check("half a frame produces no action", n == 0);
+                n = kernel_brainlink_feed(&bl, now, half + 2, 4);
+                check("the frame completes across calls", n == 1);
+
+                /* 6) 坏版本 / 超长帧：拒绝且状态机复位（下一帧仍可用） */
+                half[0] = 9; half[1] = 0x01; half[2] = 6; half[3] = 0;
+                half[4] = 0; half[5] = 0;
+                kernel_brainlink_feed(&bl, now, half, 6);
+                check("a bad-version frame is refused and resyncs",
+                      kernel_task_done(&bl.task));
+                half[0] = 1; half[1] = 0x01; half[2] = 7; half[3] = 200;
+                half[4] = 0; half[5] = 0;
+                kernel_brainlink_feed(&bl, now, half, 6);
+                check("an oversize frame is refused and resyncs",
+                      kernel_task_done(&bl.task));
+
+                object_unplug(axis);
+#undef BL_BUILD_TASK
         }
 
         /* ---- 7. 容量上限：一直创建直到表满 ---- */

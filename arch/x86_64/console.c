@@ -18,6 +18,17 @@ static void serial_putc(char c)
         arch_outb(COM1, (u8)c);
 }
 
+/*
+ * R3（外部大脑链路）：非阻塞读一个接收字节；无数据返回 -1。
+ * 大脑协议轮询用它，绝不阻塞主循环（契约：执行服务不被通信阻塞）。
+ */
+int arch_trychar(void)
+{
+        if (!(arch_inb(COM1 + 5) & 0x01))
+                return -1;
+        return arch_inb(COM1);
+}
+
 void arch_puts(const char *s)
 {
         while (*s) {

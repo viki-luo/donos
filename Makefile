@@ -156,12 +156,12 @@ ifeq ($(ARCH),x86_64)
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c \
                    arch/x86_64/mmu.c arch/x86_64/mmu_verify.c \
-                   kernel/kernel_verify.c kernel/task.c
+                   kernel/kernel_verify.c kernel/task.c kernel/brainlink.c
 SELFTEST_ONLY_PROBE := arch/x86_64/mmu_probe.asm arch/x86_64/syscall_probe.asm
 else
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c arch/riscv64/mmu_verify.c \
-                   kernel/kernel_verify.c kernel/task.c
+                   kernel/kernel_verify.c kernel/task.c kernel/brainlink.c
 SELFTEST_ONLY_PROBE := arch/riscv64/mmu_probe.S
 endif
 
