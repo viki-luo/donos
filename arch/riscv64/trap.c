@@ -53,8 +53,17 @@ typedef struct {
 
 static expected_fault_t expected_fault;
 
+/* user.c 提供：sscratch ← 专用陷入栈顶。 */
+extern void arch_set_trap_stack(void);
+
 void arch_trap_init(void)
 {
+        /*
+         * R2：武装 stvec 之前必须先就绪 sscratch —— 陷入栈协议要求
+         * 每个陷阱入口都能从 sscratch 取到专用陷入栈顶；它若还是
+         * 复位值 0，第一个陷阱就会 sp←0 并立即崩溃。
+         */
+        arch_set_trap_stack();
         u64 vec = (u64)(uintptr_t)trap_entry;
         __asm__ volatile("csrw stvec, %0" :: "r"(vec) : "memory");
 }
@@ -240,8 +249,8 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
                          * 因失控用户而不返回（经 kernel_ctx_exit 切回
                          * 引导）。否则下一次定时器永不触发，执行服务饿死。 */
                         timer_set(next_cmp);
-                        /* R2：看门狗——失控用户上下文的强制退出。 */
-                        kernel_ctx_user_tick();
+                        /* R2：时间片切出；非抢占上下文由看门狗兜底。 */
+                        kernel_ctx_user_tick(frame);
                         return sepc;
                 }
 

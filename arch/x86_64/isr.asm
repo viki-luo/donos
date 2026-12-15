@@ -113,9 +113,17 @@ isr_common:
         push    r11
         push    r12                     ; 第 10 次压栈，同时用作帧基址
 
-        ; 10 次压栈 = 80 字节，原向量/错误码/RIP 在 +80/+88/+96。
-        ; r12 是 C ABI 的非易失寄存器，C 返回后仍指向同一异常帧。
+        ; r12 仍指向保存的 r12：以上 10 项及 saved-RIP 的既有偏移不变。
         mov     r12, rsp
+
+        ; R2 真抢占：在进入任何 C 代码前补齐五个非易失 GPR。
+        ; 它们位于帧基址的负偏移，rbx=-8、rbp=-16、r13=-24、r14=-32、r15=-40。
+        push    rbx
+        push    rbp
+        push    r13
+        push    r14
+        push    r15
+
         mov     rax, [r12 + 80]         ; 向量号
         cmp     rax, 0x80
         je      syscall_path
@@ -128,7 +136,12 @@ isr_common:
         ; SysV 要求 CALL 前栈按 16 字节对齐；禁 SSE 不豁免这条 ABI。
         and     rsp, -16
         call    isr_dispatch
-        mov     rsp, r12
+        lea     rsp, [r12 - 40]         ; 先恢复后压入的五个非易失寄存器
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     rbp
+        pop     rbx
         jmp     isr_return
 
 syscall_path:
@@ -138,7 +151,12 @@ syscall_path:
         mov     rdi, r12
         and     rsp, -16
         call    syscall_dispatch
-        mov     rsp, r12
+        lea     rsp, [r12 - 40]
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     rbp
+        pop     rbx
 
 isr_return:
         pop     r12

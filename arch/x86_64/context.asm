@@ -86,4 +86,45 @@ user_enter_trampoline:
         xor     r15d, r15d
         iretq
 
+; ---------------------------------------------------------------------
+; R2：arch_user_resume(save, preempt)
+; 保存当前内核上下文的返回点，再恢复完整用户中断帧。
+; preempt 布局见 arch/x86_64/user.c::arch_user_save_preempt。
+global arch_user_resume
+arch_user_resume:
+        mov     [rdi + 0],  rbx
+        mov     [rdi + 8],  rbp
+        mov     [rdi + 16], r12
+        mov     [rdi + 24], r13
+        mov     [rdi + 32], r14
+        mov     [rdi + 40], r15
+        lea     rax, [rsp + 8]
+        mov     [rdi + 104], rax
+        mov     rax, [rsp]
+        mov     [rdi + 112], rax
+
+        mov     rdi, rsi
+        push    qword [rdi + 152]       ; SS
+        push    qword [rdi + 56]        ; 用户 RSP
+        push    qword [rdi + 136]       ; RFLAGS
+        push    qword [rdi + 144]       ; CS
+        push    qword [rdi + 128]       ; RIP
+
+        mov     rax, [rdi + 0]
+        mov     rbx, [rdi + 8]
+        mov     rcx, [rdi + 16]
+        mov     rdx, [rdi + 24]
+        mov     rbp, [rdi + 48]
+        mov     r8,  [rdi + 64]
+        mov     r9,  [rdi + 72]
+        mov     r10, [rdi + 80]
+        mov     r11, [rdi + 88]
+        mov     r12, [rdi + 96]
+        mov     r13, [rdi + 104]
+        mov     r14, [rdi + 112]
+        mov     r15, [rdi + 120]
+        mov     rsi, [rdi + 32]
+        mov     rdi, [rdi + 40]
+        iretq
+
 section .note.GNU-stack noalloc noexec nowrite progbits

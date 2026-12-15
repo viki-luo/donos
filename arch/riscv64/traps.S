@@ -4,12 +4,14 @@
  *
  * stvec 直接模式：所有陷阱跳到 trap_entry。
  *
- * C-02 栈切换：sscratch 保存当前用户上下文的内核栈顶；内核上下文为 0。
- * 进入时 csrrw sp, sscratch, sp：
- *   来自 U 态：sscratch = 内核栈顶 → sp = 内核栈顶，sscratch = 用户 sp。
- *   来自 S 态：sscratch = 0 → sp = 0，sscratch = 原内核 sp；随后 csrr sp 恢复。
- * 原始 sp 保存到帧的 offset 240；恢复时最后一条从帧 ld sp，再 sret。
- * 返回前由 arch_set_trap_stack()（C）按当前上下文重设 sscratch。
+ * R2 陷入栈：sscratch 恒指专用陷入栈顶（见 user.c::arch_set_trap_stack）。
+ * 进入时 csrrw sp, sscratch, sp：sp ← 陷入栈顶，sscratch ← 被陷入者的
+ * 原 sp（用户 sp 或内核 sp），保存在帧尾 offset 240；sret 前最后一条
+ * ld sp 恢复。任何陷入都绝不压在上下文调用栈上 —— 否则深陷入帧会
+ * 踩坏 boot_ctx.regs 保存的可恢复续点帧（实测无声挂死的根因）。
+ *
+ * 处理期间硬件清 SIE，不会嵌套，故无需嵌套判定；返回前由
+ * arch_set_trap_stack()（C）重设 sscratch = 陷入栈顶。
  *
  * 帧布局：x1 与 x3..x31 各 8 字节（offset 0..232），原 sp 在 offset 240。
  */
@@ -17,10 +19,7 @@
         .p2align 2
         .globl  trap_entry
 trap_entry:
-        csrrw   sp, sscratch, sp        /* 交换 sp 与 sscratch */
-        bnez    sp, 1f                  /* sp != 0 → 来自 U 态，已是内核栈 */
-        csrr    sp, sscratch            /* 来自 S 态：sscratch = 原内核 sp */
-1:
+        csrrw   sp, sscratch, sp        /* sp ← 陷入栈顶；sscratch ← 原 sp */
         addi    sp, sp, -256
 
         sd      x1,    0(sp)
@@ -59,21 +58,11 @@ trap_entry:
         sd      x5, 240(sp)
 
         /*
-         * R1（K-02）：把 sscratch 置为「已在内核栈上」哨兵（0）。
-         *
-         * 嵌套陷阱的判定靠它：若处理期间再来一次陷入，入口处
-         * csrrw sp, sscratch, sp 会得到 sp=0、sscratch=当前内核 sp，
-         * 于是 bnez 不成立、从 sscratch 取回当前 sp —— 内层帧落在
-         * 外层帧下方，不覆盖外层现场。反之，若 sscratch 仍保留着
-         * 「被中断者的原始 sp」，内层会跳到那个地址重建帧，
-         * 直接覆盖正在使用的外层帧。
-         *
-         * 现状补充：RISC-V 陷入时硬件会清 sstatus.SIE，处理期间
-         * 不会有定时器中断插入，因此嵌套当前不可达；哨兵是让协议
-         * 本身正确，而不是修一个正在发生的崩溃。返回前
-         * arch_set_trap_stack() 会为「即将恢复的上下文」重设 sscratch。
+         * R2：专用陷入栈下无需 K-02 哨兵。处理期间硬件清 SIE，
+         * 不会嵌套；若未来引入嵌套，需先扩展本协议（当前 sscratch
+         * 保存着被陷入者的原 sp，内层 csrrw 会以它重建帧）。
+         * 返回前 arch_set_trap_stack() 重设 sscratch = 陷入栈顶。
          */
-        csrw    sscratch, zero
 
         csrr    a0, scause
         csrr    a1, sepc
@@ -81,7 +70,7 @@ trap_entry:
         mv      a3, sp                  /* frame：保存的寄存器，供 ecall 派发 */
         call    trap_dispatch
         csrw    sepc, a0                /* trap_dispatch 返回恢复地址 */
-        call    arch_set_trap_stack     /* 按当前上下文重设 sscratch */
+        call    arch_set_trap_stack     /* sscratch = 专用陷入栈顶 */
 
         ld      x1,    0(sp)
         ld      x3,    8(sp)

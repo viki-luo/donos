@@ -50,6 +50,18 @@ static u64 saved_kernel_cr3;
 static u64 boot_rsp0;
 static bool tss_ready;
 
+/*
+ * R2：专用中断栈。全部 IDT 向量的 ist=1，陷入固定压帧在这里，
+ * 绝不压在 boot 调用栈上 —— 否则深陷入帧会踩坏 boot_ctx.regs
+ * 保存的可恢复续点帧（实测即第二次抢占后的无声挂死）。
+ */
+static u8 irq_stack[8192] __attribute__((aligned(16)));
+
+static u64 irq_stack_top(void)
+{
+        return ((u64)(uintptr_t)irq_stack + sizeof irq_stack) & ~15ULL;
+}
+
 static u64 read_cr3(void)
 {
         u64 v;
@@ -96,11 +108,24 @@ static void tss_init(void)
         tss.rsp0 = (u64)stack_top & ~15ULL;
         tss.rsp1 = 0;
         tss.rsp2 = 0;
+        /*
+         * R2：IST1 = 专用中断栈。全部 IDT 向量的 ist 字段为 1，
+         * 陷入固定切换到这块栈 —— 绝不压在 boot 调用栈上，否则
+         * 深陷入帧会踩坏 boot_ctx.regs 保存的可恢复续点帧
+         * （实测即第二次抢占后的无声挂死）。
+         */
+        tss.ist[0] = irq_stack_top();
         tss.iopb = (u16)sizeof(tss);      /* 空 I/O 位图：不放行任何端口 */
         gdt_fill_tss((u64)(uintptr_t)&tss, (u32)(sizeof(tss) - 1));
         __asm__ volatile("ltr %0" : : "rm"((u16)0x28));
         boot_rsp0 = tss.rsp0;
         tss_ready = true;
+}
+
+/* 在武装 IDT（全部向量 ist=1）之前必须先就绪 IST1。 */
+void arch_trap_stack_init(void)
+{
+        tss_init();
 }
 
 /* ---------------- 用户页表构造 ---------------- */
@@ -271,4 +296,38 @@ void arch_user_ctx_free(kernel_context_t *c)
         slot = (unsigned)c->priv - 1;
         if (slot < POOL_SLOTS)
                 slot_used[slot] = 0;
+}
+
+/*
+ * R2：复制 isr_common 的完整用户中断帧。负下标是进入 C 之前
+ * 额外保存的五个非易失寄存器；现有 saved-RIP 偏移保持不变。
+ */
+bool arch_user_save_preempt(kernel_context_t *c, const void *frame)
+{
+        const u64 *f = (const u64 *)frame;
+
+        if (!c || !f || (f[13] & 3u) != 3)
+                return false;
+
+        c->preempt[0] = f[9];       /* rax */
+        c->preempt[1] = f[-1];      /* rbx */
+        c->preempt[2] = f[8];       /* rcx */
+        c->preempt[3] = f[7];       /* rdx */
+        c->preempt[4] = f[6];       /* rsi */
+        c->preempt[5] = f[5];       /* rdi */
+        c->preempt[6] = f[-2];      /* rbp */
+        c->preempt[7] = f[15];      /* user rsp */
+        c->preempt[8] = f[4];       /* r8 */
+        c->preempt[9] = f[3];       /* r9 */
+        c->preempt[10] = f[2];      /* r10 */
+        c->preempt[11] = f[1];      /* r11 */
+        c->preempt[12] = f[0];      /* r12 */
+        c->preempt[13] = f[-3];     /* r13 */
+        c->preempt[14] = f[-4];     /* r14 */
+        c->preempt[15] = f[-5];     /* r15 */
+        c->preempt[16] = f[12];     /* rip */
+        c->preempt[17] = f[14];     /* rflags */
+        c->preempt[18] = f[13];     /* cs */
+        c->preempt[19] = f[16];     /* ss */
+        return true;
 }

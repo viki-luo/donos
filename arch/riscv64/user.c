@@ -97,14 +97,29 @@ bool arch_on_kernel_paging_root(void)
         return arch_satp() == arch_kernel_paging_root();
 }
 
-/* 按当前上下文设置 sscratch：用户 = 内核栈顶，内核 = 0。 */
+/*
+ * R2：专用陷入栈。
+ *
+ * 一切陷入（定时器、异常、U 态 ecall）都压帧在这块独立栈上，
+ * 绝不压在「当前上下文的调用栈」—— boot_ctx.regs 保存着可恢复的
+ * 内核续点（switch_to_preempted 的返回点），其帧位于 boot 调用栈
+ * 中部；若 S 态陷入继续压在 boot 的当前 sp 下方，帧深足够时就会
+ * 踩坏续点活帧 —— 实测正是第二次抢占跳回 boot 后无声挂死的根因。
+ * sscratch 恒指陷入栈顶；被陷入者的原 sp 保存在帧尾（offset 240），
+ * 由 sret 前的最后一条 ld 恢复。处理期间硬件清 SIE，不会嵌套。
+ */
+static u8 trap_stack[4096] __attribute__((aligned(16)));
+
+static u64 trap_stack_top(void)
+{
+        return ((u64)(uintptr_t)trap_stack + sizeof trap_stack) & ~15ULL;
+}
+
+/* 陷入返回前由 traps.S 调用：sscratch 恒指专用陷入栈顶。 */
 void arch_set_trap_stack(void)
 {
-        kernel_context_t *c = kernel_ctx_inspect(kernel_ctx_current());
-        u64 top = 0;
+        u64 top = trap_stack_top();
 
-        if (c && (c->flags & 0x1u))
-                top = ((u64)(uintptr_t)c->stack_base + c->stack_size) & ~15ULL;
         __asm__ volatile("csrw sscratch, %0" : : "r"(top) : "memory");
 }
 
@@ -223,4 +238,24 @@ void arch_user_ctx_free(kernel_context_t *c)
         slot = (unsigned)c->priv - 1;
         if (slot < POOL_SLOTS)
                 slot_used[slot] = 0;
+}
+
+/* R2：traps.S 已保存 x1/x3..x31 与原 sp；再记录 sepc/sstatus。 */
+bool arch_user_save_preempt(kernel_context_t *c, const void *frame)
+{
+        const u64 *f = (const u64 *)frame;
+        u64 sstatus, sepc;
+
+        if (!c || !f)
+                return false;
+        __asm__ volatile("csrr %0, sstatus" : "=r"(sstatus));
+        if (sstatus & 0x100ULL)
+                return false;           /* 不是来自 U 态 */
+        __asm__ volatile("csrr %0, sepc" : "=r"(sepc));
+
+        for (unsigned i = 0; i < 31; i++)
+                c->preempt[i] = f[i];
+        c->preempt[31] = sepc;
+        c->preempt[32] = sstatus;
+        return true;
 }

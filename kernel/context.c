@@ -22,8 +22,6 @@ static bool initialised;
  *   arch_ctx_enter(next)      切换到 next 的地址空间并装载陷入栈
  *   arch_user_ctx_setup(c)    为用户上下文构造私有页表并设置 c->paging_root
  */
-#define KERNEL_CTX_F_USER 0x1u
-
 extern uint64_t arch_kernel_paging_root(void);
 extern void arch_ctx_enter(kernel_context_t *next);
 extern bool arch_user_ctx_setup(kernel_context_t *c);
@@ -218,13 +216,24 @@ kernel_ctx_t kernel_ctx_create_user(uint64_t user_rip, uint64_t user_rsp,
         return c->id;
 }
 
+static kernel_context_t *lookup(kernel_ctx_t ctx);
+
+bool kernel_ctx_make_preemptable(kernel_ctx_t ctx)
+{
+        kernel_context_t *c = lookup(ctx);
+
+        if (!c || c == &boot_ctx || !(c->flags & KERNEL_CTX_F_USER) ||
+            (c->state != KERNEL_CTX_READY && c->state != KERNEL_CTX_RUNNING))
+                return false;
+        c->flags |= KERNEL_CTX_F_PREEMPTABLE;
+        return true;
+}
+
 bool kernel_ctx_current_is_user(void)
 {
         return initialised && current &&
                (current->flags & KERNEL_CTX_F_USER) != 0;
 }
-
-static kernel_context_t *lookup(kernel_ctx_t ctx);
 
 kernel_context_t *kernel_ctx_inspect(kernel_ctx_t ctx)
 {
@@ -255,6 +264,22 @@ bool kernel_ctx_exit_status(kernel_ctx_t ctx, int *status)
                 return false;
         if (status)
                 *status = c->exit_status;
+        return true;
+}
+
+/*
+ * R2：切入一个被定时器切出的用户上下文。
+ *
+ * arch_user_resume 会把本函数的返回点存进 prev->regs —— boot 之后被
+ * 切回时从这里继续并直接返回。绝不能落回 kernel_ctx_switch 尾部的
+ * switch_regs：那会恢复 ctx_preempt_to_boot 里 for(;;) 之前的死点，
+ * 第二次切回 boot 时直接挂死。
+ */
+static bool switch_to_preempted(kernel_context_t *prev,
+                                kernel_context_t *next, uint64_t irq_was)
+{
+        arch_user_resume(&prev->regs, next->preempt);
+        arch_int_set(irq_was);
         return true;
 }
 
@@ -294,8 +319,13 @@ bool kernel_ctx_switch(kernel_ctx_t ctx)
         next->run_ticks = 0;
         arch_ctx_enter(next);
 
-        arch_int_set(irq_was);
+        if (next->flags & KERNEL_CTX_F_PREEMPTED) {
+                next->flags &= ~KERNEL_CTX_F_PREEMPTED;
+                /* 中断保持关闭，iretq/sret 用用户保存的状态恢复。 */
+                return switch_to_preempted(prev, next, irq_was);
+        }
 
+        arch_int_set(irq_was);
         kernel_ctx_switch_regs(&prev->regs, &next->regs);
         return true;
 }
@@ -359,7 +389,22 @@ void kernel_ctx_exit(int status)
  * 不分配、不拿锁、不返回。与用户故障终止共用同一条退出路径，
  * 因此栈/页表/句柄的清理语义与普通用户退出完全一致。
  */
-void kernel_ctx_user_tick(void)
+static void ctx_preempt_to_boot(kernel_context_t *me, void *frame)
+{
+        if (!arch_user_save_preempt(me, frame))
+                return;
+
+        me->flags |= KERNEL_CTX_F_PREEMPTED;
+        me->state = KERNEL_CTX_READY;
+        arch_int_set(0);
+        current = &boot_ctx;
+        arch_ctx_enter(&boot_ctx);
+        arch_int_set(1);
+        /* 保存当前内核返回点并回到 boot 的上次返回点。 */
+        kernel_ctx_switch_regs(&me->regs, &boot_ctx.regs);
+}
+
+void kernel_ctx_user_tick(void *frame)
 {
         kernel_context_t *me = current;
 
@@ -370,9 +415,17 @@ void kernel_ctx_user_tick(void)
         if (me->state != KERNEL_CTX_RUNNING)
                 return;
         me->run_ticks += 1;
+
+        /* 可抢占上下文到时间片就切出，保留完整现场供以后恢复。 */
+        if ((me->flags & KERNEL_CTX_F_PREEMPTABLE) &&
+            me->run_ticks >= KERNEL_CTX_TIMESLICE_TICKS) {
+                ctx_preempt_to_boot(me, frame);
+                return;
+        }
+
         if (me->run_ticks < KERNEL_CTX_WATCHDOG_TICKS)
                 return;
 
-        /* 失控用户上下文：强制退出。离开用户态后 boot 循环继续。 */
+        /* 非抢占上下文死循环：强制退出，执行服务不被饿死。 */
         kernel_ctx_exit(KERNEL_CTX_EXIT_WATCHDOG);
 }

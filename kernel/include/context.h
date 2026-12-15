@@ -73,7 +73,18 @@ typedef struct {
          * 守门狗会把它强制退出。离开用户态（切回引导）时清零。
          */
         uint64_t run_ticks;
+        /*
+         * R2 真抢占：仅 KERNEL_CTX_F_PREEMPTABLE 的用户上下文参与。
+         * preempt 保存完整用户现场，布局由架构层定义（x86 20 项，
+         * riscv64 33 项）；PREEMPTED 表示应经恢复原语而非普通入口切入。
+         */
+        uint64_t preempt[33];
 } kernel_context_t;
+
+#define KERNEL_CTX_F_USER        0x1u
+#define KERNEL_CTX_F_PREEMPTABLE 0x2u
+#define KERNEL_CTX_F_PREEMPTED   0x4u
+#define KERNEL_CTX_TIMESLICE_TICKS 2u
 
 /* 初始化上下文表。 */
 void kernel_ctx_init(void);
@@ -120,13 +131,31 @@ bool arch_on_kernel_paging_root(void);
 /* 切换到 ctx。返回 false 表示句柄无效/已退出。 */
 bool kernel_ctx_switch(kernel_ctx_t ctx);
 
+/* 允许一个用户上下文被定时器切出并在以后恢复；非用户/无效句柄返回 false。 */
+bool kernel_ctx_make_preemptable(kernel_ctx_t ctx);
+
+/* 架构原语：保存/恢复被中断的完整用户现场。 */
+bool arch_user_save_preempt(kernel_context_t *c, const void *frame);
+/*
+ * 注意：arch_user_resume 绝不能声明为 noreturn。
+ * 它内部经 iretq/sret 直接进入用户态、确实不会沿正常路径返回，
+ * 但它会把「调用返回点」保存进 prev->regs 作为 boot 的可恢复续点；
+ * 若声明为 noreturn，编译器在调用后不生成任何续点代码，保存的
+ * 返回地址就会指向链接器排布的下一个函数（实测是 kernel_ctx_exit
+ * 的入口）—— 第二次切回 boot 时直接落进去，命中 boot 退出守卫的
+ * for(;;)，无声挂死。声明为普通函数后，编译器在调用后生成真实
+ * 续点（arch_int_set + return），ABI 保证其所需值都在 callee-saved
+ * 寄存器与栈里，恰与 switch_regs 恢复的范围一致。
+ */
+void arch_user_resume(kernel_ctx_regs_t *save, const uint64_t *frame);
+
 /*
  * R2：定时器节拍回调（每个 tick 调一次，架构无关）。
  * 监视当前上下文：如果是一个用户上下文且已连续占用
  * KERNEL_CTX_WATCHDOG_TICKS 个节拍而没有退出或让出，
  * 就按失控处理——强制退出该用户上下文，执行服务回到引导上下文。
  */
-void kernel_ctx_user_tick(void);
+void kernel_ctx_user_tick(void *frame);
 
 /* 当前上下文句柄；0 表示引导上下文（主循环）。 */
 kernel_ctx_t kernel_ctx_current(void);

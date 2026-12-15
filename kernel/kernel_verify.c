@@ -143,10 +143,29 @@ static const u8 CODE_U_REGS[] = {
 static const u8 CODE_U_LOOP[] = {
         0xEB, 0xFE                                /* jmp $ (短相对 -2) */
 };
+/* R2 时间片探针：无限递增 [0x401000]，绝不自愿让出。 */
+static const u8 CODE_U_SLICE[] = {
+        0x48, 0x8B, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,   /* mov rax,[0x401000] */
+        0x48, 0xFF, 0xC0,                                  /* inc rax */
+        0x48, 0x89, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,   /* mov [0x401000],rax */
+        0xEB, 0xEB                                         /* jmp 回 mov rax */
+};
 #elif defined(__riscv)
 /* R2 死循环：jal x0, 0（跳转到自身）——永不退出。 */
 static const u8 CODE_U_LOOP[] = {
         0x6F, 0x00, 0x00, 0x00                   /* j 0（jal x0, imm=0） */
+};
+/*
+ * R2 时间片探针：无限递增 [0x401000]。
+ * 字节序由汇编器实测核对（.option norvc）：
+ *   lui t0,0x401 ; ld t1,0(t0) ; addi t1,t1,1 ; sd t1,0(t0) ; jal x0,-12
+ */
+static const u8 CODE_U_SLICE[] = {
+        0xB7, 0x12, 0x40, 0x00,                   /* lui t0, 0x401 */
+        0x03, 0xB3, 0x02, 0x00,                   /* ld  t1, 0(t0) */
+        0x13, 0x03, 0x13, 0x00,                   /* addi t1, t1, 1 */
+        0x23, 0xB0, 0x62, 0x00,                   /* sd  t1, 0(t0) */
+        0x6F, 0xF0, 0x5F, 0xFF                    /* jal x0, -12 → ld */
 };
 #endif
 
@@ -757,6 +776,60 @@ unsigned kernel_verify(void)
                               ustat == KERNEL_CTX_EXIT_WATCHDOG);
                         check("ticks keep advancing after a runaway was killed",
                               wait_tick_advances(&t1) && t1 >= t0);
+                }
+
+                /*
+                 * R2 真抢占：无限计数用户程序。
+                 *
+                 * 时间片（KERNEL_CTX_TIMESLICE_TICKS 个节拍）一到，
+                 * 定时器把完整用户现场切出，boot 继续；再次切入从被
+                 * 中断的 PC 恢复，计数继续增长 —— 这证明寄存器现场
+                 * 真的被保存并恢复了，而不只是「控制流回到了 boot」。
+                 * 取消可抢占标记后，同一个死循环由看门狗按既有路径
+                 * 收尾（退出码 124），两条终止路径互不干扰。
+                 */
+                {
+                        kernel_ctx_t slice = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        void *code = slice ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(slice)->priv, 0) : 0;
+                        void *sp_pg = slice ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(slice)->priv, 1) : 0;
+                        volatile u64 *counter = (volatile u64 *)sp_pg;
+                        u64 c1, c2;
+
+                        for (unsigned k = 0; code && k < sizeof CODE_U_SLICE; k++)
+                                ((u8 *)code)[k] = CODE_U_SLICE[k];
+                        check("a user context can be marked preemptable",
+                              slice != 0 && counter != 0 &&
+                              kernel_ctx_make_preemptable(slice));
+
+                        kernel_ctx_switch(slice);   /* 一个时间片后被切出 */
+                        check("a sliced-out user stays alive and boot resumed",
+                              kernel_ctx_alive(slice) &&
+                              kernel_ctx_current() == 0);
+                        check("the user program ran during its first slice",
+                              counter && *counter >= 1);
+
+                        c1 = *counter;
+                        kernel_ctx_switch(slice);   /* 恢复现场 → 再切出 */
+                        check("a resumed context keeps its live registers",
+                              kernel_ctx_alive(slice) && *counter > c1);
+                        c2 = *counter;
+                        kernel_ctx_switch(slice);
+                        check("a third slice keeps counting past two round trips",
+                              kernel_ctx_alive(slice) && *counter > c2);
+
+                        /* 摘除可抢占标记：同一死循环交还给看门狗。 */
+                        kernel_ctx_inspect(slice)->flags &=
+                                ~KERNEL_CTX_F_PREEMPTABLE;
+                        kernel_ctx_switch(slice);
+                        check("the same loop is finally reaped by the watchdog",
+                              !kernel_ctx_alive(slice));
+                        check("the watchdog exit status is still 124",
+                              kernel_ctx_exit_status(slice, &ustat) &&
+                              ustat == KERNEL_CTX_EXIT_WATCHDOG);
                 }
         }
 #endif

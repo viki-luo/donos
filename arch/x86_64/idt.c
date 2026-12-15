@@ -45,19 +45,40 @@ extern void      isr_syscall(void);      /* 向量 0x80：int 0x80 系统调用�
 #define KERNEL_CS 0x08
 #define SYSCALL_VECTOR 0x80
 
+/*
+ * R2：全部向量 ist=1（专用中断栈，见 user.c 的 tss_init）。
+ *
+ * 陷入（中断/异常/系统调用）绝不在「当前上下文的调用栈」上压帧。
+ * R2 真抢占之后，boot_ctx.regs 里保存着可恢复的内核续点
+ * （switch_to_preempted 的返回点），其栈帧位于 boot 调用栈的中部；
+ * 若定时器 ISR 继续压在 boot 栈顶（RSP0），帧深一旦越过该续点的
+ * rsp，就会踩坏续点的活帧 —— 实测正是如此：第二次抢占跳回 boot 后，
+ * 续点带着被 ISR 覆盖的栈帧跳进 kernel_ctx_exit 的 boot 守卫
+ * for(;;)，无声挂死。
+ *
+ * IST1 让所有向量（含 int 0x80 与全部异常）固定切换到独立栈；
+ * 从陷入路径跳走的退出（抢占/看门狗终止）只是放弃 IST 上的帧，
+ * 下次陷入从栈顶重新开始，互不污染。
+ */
 static void idt_set(u32 v, u64 handler)
 {
         idt[v].off_low    = (u16)(handler & 0xFFFFu);
         idt[v].selector   = KERNEL_CS;
-        idt[v].ist        = 0;
+        idt[v].ist        = 1;      /* R2：全部向量走专用中断栈 */
         idt[v].type_attr  = 0x8E;   /* present | DPL=0 | 64 位中断门 */
         idt[v].off_mid    = (u16)((handler >> 16) & 0xFFFFu);
         idt[v].off_high   = (u32)(handler >> 32);
         idt[v].reserved   = 0;
 }
 
+/* user.c 提供：TSS 就绪（IST1 ← 专用中断栈顶），必须在 lidt 前调用。 */
+extern void arch_trap_stack_init(void);
+
 void arch_idt_init(void)
 {
+        /* R2：IDT 全向量 ist=1，武装前先就绪 IST1，否则首个中断即三重故障。 */
+        arch_trap_stack_init();
+
         for (u32 v = 0; v < IDT_ENTRIES; v++)
                 idt_set(v, (u64)(uintptr_t)&isr_spurious);
 
@@ -332,8 +353,8 @@ void isr_dispatch(u64 vector, u64 error, u64 *saved_rip, u64 cr2)
 
                 if (irq == 0) {
                         tick_count++;
-                        /* R2：看门狗——失控用户上下文的强制退出。 */
-                        kernel_ctx_user_tick();
+                        /* R2：时间片切出；非抢占上下文由看门狗兜底。 */
+                        kernel_ctx_user_tick((u64 *)saved_rip - 12);
                 }
         }
 }
