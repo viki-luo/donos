@@ -35,6 +35,11 @@ void kernel_task_init(kernel_task_t *t)
         t->max_rate = 0;
         t->settle = 0;
         t->done = false;
+        t->target_reached = false;
+        t->has_limits = false;
+        t->limit_min = 0;
+        t->limit_max = 0;
+        t->rejected_cmds = 0;
         t->task_timeout_ns = 0;
         t->stall_timeout_ns = 0;
         t->max_sample_age_ns = 0;
@@ -66,11 +71,32 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
                        motion_fixed_t max_rate)
 {
         object_capability_t cap;
+        bool has_limits = false;
+        motion_fixed_t limit_min = 0, limit_max = 0;
 
         if (t == NULL || wire == WIRE_NONE || period_ns == 0)
                 return false;
         if (max_rate <= 0 || tolerance <= 0)
                 return false;
+
+        /*
+         * 评审 P1：受理必须事务化。先完成全部校验，最后才写入任务
+         * 结构 —— 一个被拒绝的越限目标绝不能覆盖正在执行的合法任务
+         * （「拒绝请求不得影响已接受任务」）。限位信息同时保存下来，
+         * 供运动全程的连续越限检查使用。
+         */
+        if (object_capability(wire, &cap) && cap.dof > 0 &&
+            (cap.limit_min[0] != 0 || cap.limit_max[0] != 0)) {
+                has_limits = true;
+                limit_min = cap.limit_min[0];
+                limit_max = cap.limit_max[0];
+                if (target < limit_min || target > limit_max) {
+                        /* 拒绝原因只记录在空闲结构上；活动任务原样保留。 */
+                        if (t->wire == WIRE_NONE)
+                                t->fault = KERNEL_TASK_FAULT_LIMIT;
+                        return false;
+                }
+        }
 
         t->wire = wire;
         t->period_ns = period_ns;
@@ -79,6 +105,11 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
         t->max_rate = max_rate;
         t->settle = 0;
         t->done = false;
+        t->target_reached = false;
+        t->has_limits = has_limits;
+        t->limit_min = limit_min;
+        t->limit_max = limit_max;
+        t->rejected_cmds = 0;
         t->started_at_ns = object_now_ns();
         t->last_progress_ns = t->started_at_ns;
         t->last_position = 0;
@@ -89,18 +120,11 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
         t->stop_confirmed = false;
         t->stop_confirmed_at_ns = 0;
         t->stop_unconfirmed = false;
-
-        /* 行程限位在任务受理处生效：目标本来就不合法时不启动运动。 */
-        if (object_capability(wire, &cap) && cap.dof > 0 &&
-            (cap.limit_min[0] != 0 || cap.limit_max[0] != 0) &&
-            (target < cap.limit_min[0] || target > cap.limit_max[0])) {
-                t->fault = KERNEL_TASK_FAULT_LIMIT;
-                return false;
-        }
         return true;
 }
 
-static void submit_cmd(kernel_task_t *t, u64 now_ns, motion_fixed_t rate)
+static motion_status_t submit_cmd(kernel_task_t *t, u64 now_ns,
+                                  motion_fixed_t rate)
 {
         motion_event_t ev;
 
@@ -110,16 +134,17 @@ static void submit_cmd(kernel_task_t *t, u64 now_ns, motion_fixed_t rate)
         ev.duration_ns = 2 * t->period_ns;
         ev.dof = 1;
         ev.motion[0] = rate;
-        base_apply(now_ns, &ev);
+        /* 评审 P1：派发结果必须回到任务状态，不能再默默丢弃。 */
+        return base_apply(now_ns, &ev);
 }
 
-static void request_stop(kernel_task_t *t, u64 now_ns)
+static motion_status_t request_stop(kernel_task_t *t, u64 now_ns)
 {
         if (t->stop_requested)
-                return;
+                return MOTION_OK;   /* 已请求过：不重复发零 */
         t->stop_requested = true;
         t->stop_requested_at_ns = now_ns;
-        submit_cmd(t, now_ns, 0);
+        return submit_cmd(t, now_ns, 0);
 }
 
 static void abort_task(kernel_task_t *t, kernel_task_fault_t fault,
@@ -129,7 +154,8 @@ static void abort_task(kernel_task_t *t, kernel_task_fault_t fault,
                 return;
         t->fault = fault;
         t->settle = 0;
-        request_stop(t, now_ns);
+        if (request_stop(t, now_ns) != MOTION_OK)
+                t->rejected_cmds++;
 }
 
 static void update_stop(kernel_task_t *t, u64 now_ns)
@@ -185,6 +211,16 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns)
         if (!object_state(t->wire, &st))
                 return true;
 
+        /*
+         * 评审 P1：行程限位在运动全程持续生效。实测位置越过自述
+         * 限位即本地中止 —— 目标合法不代表外力或超调不会越限。
+         */
+        if (t->has_limits &&
+            (st.position[0] < t->limit_min || st.position[0] > t->limit_max)) {
+                abort_task(t, KERNEL_TASK_FAULT_LIMIT, now_ns);
+                return true;
+        }
+
         if (safety_enabled(t)) {
                 if (t->task_timeout_ns &&
                     elapsed_ns(now_ns, t->started_at_ns) >=
@@ -223,9 +259,17 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns)
         }
 
         if (absfx(err) <= t->tolerance) {
-                request_stop(t, now_ns);
+                /*
+                 * 评审 P1：done 必须同时满足「到位保持」与「停止确认」。
+                 * 设备模式需要停止请求之后的新鲜零速采样；无设备模型
+                 * 以零命令被接受为确认。只数周期会在设备尚未确认停止
+                 * 时就向外报告完成。
+                 */
+                t->target_reached = true;
+                if (request_stop(t, now_ns) != MOTION_OK)
+                        t->rejected_cmds++;
                 t->settle++;
-                if (t->settle >= 2)
+                if (t->settle >= 2 && t->stop_confirmed)
                         t->done = true;
                 update_stop(t, now_ns);
                 return true;
@@ -233,13 +277,19 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns)
 
         t->settle = 0;
         rate = err > 0 ? t->max_rate : -t->max_rate;
-        submit_cmd(t, now_ns, rate);
+        if (submit_cmd(t, now_ns, rate) != MOTION_OK)
+                t->rejected_cmds++;
         return true;
 }
 
 bool kernel_task_done(const kernel_task_t *t)
 {
         return t != NULL && t->done;
+}
+
+bool kernel_task_target_reached(const kernel_task_t *t)
+{
+        return t != NULL && t->target_reached;
 }
 
 kernel_task_fault_t kernel_task_fault(const kernel_task_t *t)

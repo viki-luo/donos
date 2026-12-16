@@ -33,7 +33,7 @@
 /* 帧 type（DONos → 大脑） */
 #define BL_RSP_ACCEPT 0x81u   /* 载荷 4B：request_id */
 #define BL_RSP_REJECT 0x82u   /* 载荷 6B：request_id, len_seen, reason */
-#define BL_RSP_STATUS 0x83u   /* 载荷 12B：request_id, done, cmd_zero, reserved, position_m */
+#define BL_RSP_STATUS 0x83u   /* 载荷 16B：request_id, done, cmd_zero, stop_requested, stop_confirmed, fault, target_reached, stop_unconfirmed, reserved, position_m */
 
 /* REJECT reason */
 #define BL_REJ_BAD_VER   1u

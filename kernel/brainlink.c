@@ -138,16 +138,21 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
         if (type == BL_REQ_QUERY) {
                 object_state_t st;
 
+                /* 评审 P1：STATUS 携带完整停止/故障状态，不再只有一个 done 位。 */
                 st32(out, b->last_request);
                 out[4] = (u8)(kernel_task_done(&b->task) ? 1 : 0);
                 out[5] = (u8)(object_commanded_is_zero(b->task.wire) ? 1 : 0);
-                out[6] = 0;
-                out[7] = 0;
+                out[6] = (u8)(kernel_task_stop_requested(&b->task) ? 1 : 0);
+                out[7] = (u8)(kernel_task_stop_confirmed(&b->task) ? 1 : 0);
+                out[8] = (u8)kernel_task_fault(&b->task);
+                out[9] = (u8)(kernel_task_target_reached(&b->task) ? 1 : 0);
+                out[10] = (u8)(kernel_task_stop_unconfirmed(&b->task) ? 1 : 0);
+                out[11] = 0;
                 if (object_state(b->task.wire, &st))
-                        st32(out + 8, (u32)(st.position[0] >> 32));
+                        st32(out + 12, (u32)(st.position[0] >> 32));
                 else
-                        st32(out + 8, 0);
-                reply(b, BL_RSP_STATUS, seq, out, 12);
+                        st32(out + 12, 0);
+                reply(b, BL_RSP_STATUS, seq, out, 16);
                 return 1;
         }
 

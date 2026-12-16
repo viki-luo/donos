@@ -34,9 +34,11 @@ Receipt frames are encoded on the serial line as hexadecimal rows (two hex chara
 
 - `0x81 ACCEPT`: `request_id:u32`. A duplicate request is acknowledged but never restarts the task.
 - `0x82 REJECT`: `request_id:u32`, `len_seen:u8`, `reason:u8`.
-- `0x83 STATUS`: `request_id:u32`, `done:u8`, `command_zero:u8`, `reserved:u16`, `position_m:i32`.
+- `0x83 STATUS`: a 16-byte payload containing `request_id:u32`, `done:u8`, `command_zero:u8`, `stop_requested:u8`, `stop_confirmed:u8`, `fault:u8`, `target_reached:u8`, `stop_unconfirmed:u8`, `reserved:u8`, `position_m:i32`, in that order.
 
-`position_m` is the whole-metres part of position; the object state interface remains the source of exact position.
+`done` means "target held and stop confirmed": in device mode this requires a fresh post-request zero-speed sample; the no-device model confirms when the zero command is accepted. `target_reached` only says the position error entered the tolerance band, independently of stop confirmation. `fault` carries the task fault enum (0 = none). `position_m` is the whole-metres part of position; the object state interface remains the source of exact position.
+
+Replacement semantics: a new `request_id` replaces the current task (cancel-and-replace); a refused request (over-limit, invalid parameters) leaves the active task untouched — its target, state and commands stay as they were.
 
 ## 3. Safety and stopping
 

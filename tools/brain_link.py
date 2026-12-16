@@ -213,6 +213,9 @@ def main():
                 session.send(frame(REQ_QUERY, 9))
                 _, status = session.receipt(RSP_STATUS, timeout=5)
                 if struct.unpack("<I", status[:4])[0] == args.request and status[4]:
+                    if not status[7]:
+                        raise RuntimeError(
+                            "task reported done without stop confirmation")
                     break
                 time.sleep(0.1)
             print(f"OK {args.arch}: task completed after brain disconnect")

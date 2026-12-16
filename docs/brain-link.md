@@ -34,9 +34,11 @@
 
 - `0x81 ACCEPT`：`request_id:u32`。重复请求只回执，不重启任务。
 - `0x82 REJECT`：`request_id:u32`、`len_seen:u8`、`reason:u8`。
-- `0x83 STATUS`：`request_id:u32`、`done:u8`、`command_zero:u8`、`reserved:u16`、`position_m:i32`。
+- `0x83 STATUS`：载荷 16 字节，依次为 `request_id:u32`、`done:u8`、`command_zero:u8`、`stop_requested:u8`、`stop_confirmed:u8`、`fault:u8`、`target_reached:u8`、`stop_unconfirmed:u8`、`reserved:u8`、`position_m:i32`。
 
-`position_m` 是位置的整数米部分；精确位置仍由物件状态接口提供。
+`done` 表示「到位保持且停止已确认」：设备模式下要求停止请求之后的新鲜零速采样，无设备模型以零命令被接受为确认。`target_reached` 只表示位置误差进入容差，与停止确认独立。`fault` 取任务故障枚举值（0=无）。`position_m` 是位置的整数米部分；精确位置仍由物件状态接口提供。
+
+任务替换语义：新的 `request_id` 替换当前任务（取消并替换）；被拒绝的请求（越限、参数非法）不影响活动任务——其目标、状态和命令保持不变。
 
 ## 3. 安全与停止
 

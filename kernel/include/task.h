@@ -30,7 +30,14 @@ typedef struct {
         motion_fixed_t tolerance;   /* 到位容差，Q32.32 m */
         motion_fixed_t max_rate;    /* 最大速率，Q32.32 m/s */
         unsigned     settle;        /* 已连续到位多少个周期 */
-        bool         done;
+        bool         done;          /* 到位保持且停止已确认（评审 P1 语义） */
+        bool         target_reached;/* 位置误差已进入容差（与停止确认独立） */
+
+        /* 评审 P1：自述行程限位（受理时捕获，运动全程连续检查）。 */
+        bool           has_limits;
+        motion_fixed_t limit_min;
+        motion_fixed_t limit_max;
+        u32            rejected_cmds; /* base_apply 拒绝的命令计数（诊断） */
 
         /* R4：可选本地保护配置；三项全零时保持 R3 行为。 */
         u64 task_timeout_ns;
@@ -66,8 +73,13 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
  */
 bool kernel_task_step(kernel_task_t *t, u64 now_ns);
 
-/* 该轴是否已到达目标并保持停止。 */
+/* 该轴是否已到达目标并保持停止。
+ * done = 到位保持（连续容差周期）且停止已确认：设备模式要求停止
+ * 请求之后的新鲜零速采样，无设备模型以零命令被接受为确认。 */
 bool kernel_task_done(const kernel_task_t *t);
+
+/* 位置误差已进入容差带（不依赖停止确认）。 */
+bool kernel_task_target_reached(const kernel_task_t *t);
 
 /* R4：开启本地保护；0 表示该项不限。可在 start 前或后调用。 */
 bool kernel_task_set_safety(kernel_task_t *t, u64 task_timeout_ns,

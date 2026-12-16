@@ -1184,6 +1184,123 @@ unsigned kernel_verify(void)
                               object_commanded_is_zero(w));
                         object_unplug(w);
                 }
+
+                /*
+                 * 评审 P1 回归：被拒绝的越限请求不得触碰活动任务。
+                 * 旧实现在拒绝前就已覆盖任务字段，把正在执行的合法
+                 * 任务破坏掉 —— 「拒绝请求不得影响已接受任务」。
+                 */
+                {
+                        wire_t w = object_plug(92, period);
+                        object_capability_t cap;
+                        kernel_task_t task;
+                        u64 now;
+                        unsigned i;
+                        u8 *raw = (u8 *)&cap;
+
+                        for (i = 0; i < sizeof(cap); i++)
+                                raw[i] = 0;
+                        cap.dof = 1;
+                        cap.limit_max[0] = 2147483648LL;   /* 0.5 m */
+                        cap.max_rate[0] = rate;
+                        object_describe(w, &cap);
+
+                        kernel_task_init(&task);
+                        kernel_task_set_safety(&task, 200 * period,
+                                               50 * period, 5 * period);
+                        check("a legal task starts under declared limits",
+                              kernel_task_start(&task, w, period,
+                                                1073741824LL, tol, rate));
+                        now = object_now_ns();
+                        for (i = 0; i < 5; i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        check("an over-limit replacement is refused",
+                              !kernel_task_start(&task, w, period,
+                                                 4294967296LL, tol, rate));
+                        check("the refused request left the active task intact",
+                              task.target == 1073741824LL &&
+                              task.wire == w &&
+                              kernel_task_fault(&task) ==
+                                      KERNEL_TASK_FAULT_NONE &&
+                              !kernel_task_aborted(&task));
+                        check("the active task is still driving its own target",
+                              !object_commanded_is_zero(w));
+                        for (i = 0; i < 200 && !kernel_task_done(&task); i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        check("the preserved task completes with a confirmed stop",
+                              kernel_task_done(&task) &&
+                              kernel_task_target_reached(&task) &&
+                              kernel_task_stop_confirmed(&task) &&
+                              task.rejected_cmds == 0);
+                        object_unplug(w);
+                }
+
+                /*
+                 * 评审 P1 回归：实测位置越过自述限位立即本地中止 ——
+                 * 目标合法不代表外力或超调不会把轴推出行程。
+                 */
+                {
+                        wire_t w = object_plug(91, period);
+                        object_capability_t cap;
+                        r4_plant_t plant;
+                        kernel_task_t task;
+                        u64 now;
+                        unsigned i;
+                        u8 *raw = (u8 *)&cap;
+
+                        for (i = 0; i < sizeof(cap); i++)
+                                raw[i] = 0;
+                        cap.dof = 1;
+                        cap.limit_max[0] = 2147483648LL;   /* 0.5 m */
+                        cap.max_rate[0] = rate;
+                        object_describe(w, &cap);
+
+                        r4_plant_init(&plant, true, true);
+                        object_attach_device(w, &r4_ops, &plant);
+                        kernel_task_init(&task);
+                        kernel_task_set_safety(&task, 100 * period,
+                                               50 * period, 5 * period);
+                        check("a task inside the travel limit starts",
+                              kernel_task_start(&task, w, period,
+                                                1073741824LL, tol, rate));
+                        now = object_now_ns();
+                        for (i = 0; i < 3; i++) {
+                                now += period;
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                        }
+                        /* 外力把轴推到 0.75 m：越过 0.5 m 自述限位。 */
+                        plant.state.position[0] = (motion_fixed_t)3 << 30;
+                        now += period;
+                        /* 设备先采样新位置，任务下一步才能读到越限实测。 */
+                        object_run(now, &stepped);
+                        kernel_task_step(&task, now);
+                        check("a measured position beyond the travel aborts locally",
+                              kernel_task_fault(&task) ==
+                                      KERNEL_TASK_FAULT_LIMIT &&
+                              kernel_task_stop_requested(&task));
+                        now += period;
+                        object_run(now, &stepped);
+                        kernel_task_step(&task, now);
+                        check("the over-travel stop is confirmed by fresh feedback",
+                              kernel_task_stop_confirmed(&task) &&
+                              !kernel_task_stop_unconfirmed(&task));
+                        for (i = 0; i < 4; i++) {
+                                kernel_task_step(&task, now);
+                                object_run(now, &stepped);
+                                now += period;
+                        }
+                        check("an aborted task never reports done",
+                              !kernel_task_done(&task) &&
+                              kernel_task_aborted(&task));
+                        object_unplug(w);
+                }
         }
 
         /* ---- 7. 容量上限：一直创建直到表满 ---- */
