@@ -150,6 +150,24 @@ static const u8 CODE_U_SLICE[] = {
         0x48, 0x89, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,   /* mov [0x401000],rax */
         0xEB, 0xEB                                         /* jmp 回 mov rax */
 };
+/*
+ * P2-2 yield 探针：计数到 3 前每次 sys_yield(0)，到 3 后 sys_exit(0)。
+ * 字节由 nasm 实测核对；yield 返回后从 int 0x80 下一条指令继续。
+ */
+static const u8 CODE_U_YIELD[] = {
+        0x48, 0x8B, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,   /* mov rax,[0x401000] */
+        0x48, 0xFF, 0xC0,                                  /* inc rax */
+        0x48, 0x89, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00,   /* mov [0x401000],rax */
+        0x48, 0x83, 0xF8, 0x03,                            /* cmp rax,3 */
+        0x7C, 0x09,                                        /* jl cont */
+        0x31, 0xFF,                                        /* xor edi,edi */
+        0xB8, 0x07, 0x00, 0x00, 0x00,                      /* mov eax,7 */
+        0xCD, 0x80,                                        /* int 0x80 exit */
+        0x31, 0xFF,                                        /* cont: xor edi,edi */
+        0xB8, 0x06, 0x00, 0x00, 0x00,                      /* mov eax,6 */
+        0xCD, 0x80,                                        /* int 0x80 yield */
+        0xEB, 0xD3                                         /* jmp top */
+};
 #elif defined(__riscv)
 /* R2 死循环：jal x0, 0（跳转到自身）——永不退出。 */
 static const u8 CODE_U_LOOP[] = {
@@ -166,6 +184,24 @@ static const u8 CODE_U_SLICE[] = {
         0x13, 0x03, 0x13, 0x00,                   /* addi t1, t1, 1 */
         0x23, 0xB0, 0x62, 0x00,                   /* sd  t1, 0(t0) */
         0x6F, 0xF0, 0x5F, 0xFF                    /* jal x0, -12 → ld */
+};
+/*
+ * P2-2 yield 探针：计数到 3 前每次 sys_yield(0)，到 3 后 sys_exit(0)。
+ * 字节由 clang 链接后实测核对（.o 里 jal 带重定位，不能直接用）。
+ */
+static const u8 CODE_U_YIELD[] = {
+        0xB7, 0x12, 0x40, 0x00,                   /* lui t0, 0x401 */
+        0x03, 0xB3, 0x02, 0x00,                   /* ld  t1, 0(t0) */
+        0x13, 0x03, 0x13, 0x00,                   /* addi t1, t1, 1 */
+        0x23, 0xB0, 0x62, 0x00,                   /* sd  t1, 0(t0) */
+        0x93, 0x03, 0x30, 0x00,                   /* addi t2, zero, 3 */
+        0x63, 0x48, 0x73, 0x00,                   /* blt t1, t2, do_yield */
+        0x13, 0x05, 0x00, 0x00,                   /* addi a0, zero, 0 */
+        0x93, 0x08, 0x70, 0x00,                   /* addi a7, zero, 7 */
+        0x73, 0x00, 0x00, 0x00,                   /* ecall → exit(0) */
+        0x93, 0x08, 0x60, 0x00,                   /* do_yield: a7 = 6 */
+        0x73, 0x00, 0x00, 0x00,                   /* ecall → yield */
+        0x6F, 0xF0, 0x5F, 0xFD                    /* jal zero, top */
 };
 #endif
 
@@ -638,6 +674,13 @@ unsigned kernel_verify(void)
                         if (u4)
                                 check("the recycled context is alive and switchable",
                                       kernel_ctx_alive(u4));
+                        /* 运行即终止（清零代码页 → 非法指令受控退出）：
+                         * 释放池槽位，不给后面的调度测试留隐患。 */
+                        if (u4) {
+                                kernel_ctx_switch(u4);
+                                check("the recycled context terminates when run",
+                                      !kernel_ctx_alive(u4));
+                        }
                 }
 
                 /*
@@ -676,6 +719,12 @@ unsigned kernel_verify(void)
 
                         check("refused creations did not leak a user slot",
                               u5 != 0);
+                        /* 同样运行即终止，释放第二个池槽位。 */
+                        if (u5) {
+                                kernel_ctx_switch(u5);
+                                check("the leak-check context terminates when run",
+                                      !kernel_ctx_alive(u5));
+                        }
                 }
 
                 /*
@@ -830,6 +879,92 @@ unsigned kernel_verify(void)
                         check("the watchdog exit status is still 124",
                               kernel_ctx_exit_status(slice, &ustat) &&
                               ustat == KERNEL_CTX_EXIT_WATCHDOG);
+                }
+
+                /*
+                 * P2-2：sys_yield 往返——用户态自愿让出回到引导上下文，
+                 * 计数跨让出继续增长（完整现场经让出路径保存/恢复）；
+                 * 第 3 次计数后干净退出，状态 0。
+                 */
+                {
+                        kernel_ctx_t y = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        void *code = y ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(y)->priv, 0) : 0;
+                        volatile u64 *counter = y ? (volatile u64 *)arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(y)->priv, 1) : 0;
+                        unsigned k;
+
+                        for (k = 0; code && k < sizeof CODE_U_YIELD; k++)
+                                ((u8 *)code)[k] = CODE_U_YIELD[k];
+
+                        kernel_ctx_switch(y);
+                        check("a user yield returns control to boot",
+                              counter != 0 && *counter == 1 &&
+                              kernel_ctx_alive(y) &&
+                              kernel_ctx_current() == 0);
+                        kernel_ctx_switch(y);
+                        check("a resumed context counts across yields",
+                              counter != 0 && *counter == 2 &&
+                              kernel_ctx_alive(y));
+                        kernel_ctx_switch(y);
+                        check("the third pass exits cleanly with status 0",
+                              !kernel_ctx_alive(y) && counter != 0 &&
+                              *counter == 3 &&
+                              kernel_ctx_exit_status(y, &ustat) && ustat == 0);
+                }
+
+                /*
+                 * P2-2：轮转调度——两个可抢占上下文按轮转次序各得一拍，
+                 * 每次让出/退出后控制权都回到引导；队列空后 rotate 拒绝。
+                 */
+                {
+                        kernel_ctx_t a = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        kernel_ctx_t b = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack[2], sizeof ustack[2]);
+                        void *code_a = a ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(a)->priv, 0) : 0;
+                        void *code_b = b ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(b)->priv, 0) : 0;
+                        volatile u64 *ca = a ? (volatile u64 *)arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(a)->priv, 1) : 0;
+                        volatile u64 *cb = b ? (volatile u64 *)arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(b)->priv, 1) : 0;
+                        unsigned k;
+
+                        for (k = 0; code_a && k < sizeof CODE_U_YIELD; k++)
+                                ((u8 *)code_a)[k] = CODE_U_YIELD[k];
+                        for (k = 0; code_b && k < sizeof CODE_U_YIELD; k++)
+                                ((u8 *)code_b)[k] = CODE_U_YIELD[k];
+                        check("two preemptable contexts are marked",
+                              kernel_ctx_make_preemptable(a) &&
+                              kernel_ctx_make_preemptable(b));
+
+                        check("the first rotation runs context a",
+                              kernel_ctx_rotate() && ca != 0 && *ca == 1 &&
+                              cb != 0 && *cb == 0);
+                        check("the second rotation runs context b",
+                              kernel_ctx_rotate() && *cb == 1 && *ca == 1);
+                        check("the third rotation returns to a",
+                              kernel_ctx_rotate() && *ca == 2 && *cb == 1);
+                        check("the fourth rotation returns to b",
+                              kernel_ctx_rotate() && *ca == 2 && *cb == 2);
+                        check("the fifth rotation lets a finish",
+                              kernel_ctx_rotate() && *ca == 3 &&
+                              !kernel_ctx_alive(a));
+                        check("the sixth rotation lets b finish",
+                              kernel_ctx_rotate() && *cb == 3 &&
+                              !kernel_ctx_alive(b));
+                        check("an empty queue refuses rotation",
+                              !kernel_ctx_rotate() &&
+                              kernel_ctx_current() == 0);
+                        check("both rotated contexts exit with status 0",
+                              kernel_ctx_exit_status(a, &ustat) && ustat == 0 &&
+                              kernel_ctx_exit_status(b, &ustat) && ustat == 0);
                 }
         }
 #endif

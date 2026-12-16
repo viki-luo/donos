@@ -284,6 +284,19 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
                         frame[12],                 /* a4 = x14: +96  */
                         frame[13]);                /* a5 = x15: +104 */
                 frame[8] = (u64)ret;               /* 写回 a0 */
+
+                /*
+                 * P2-2：sys_yield 不 sret 回用户态——写回 a0=0 后按
+                 * 完整现场保存并切回引导上下文。riscv 的 sepc 指向
+                 * ecall 本身（不像 x86 的 int 帧指向下一条指令），
+                 * 让出保存的恢复点必须是 epc+4，否则恢复后重新执行
+                 * yield ecall，上下文永远停在第一次让出（实测）。
+                 */
+                if (frame[15] == DONOS_SYS_YIELD) {
+                        __asm__ volatile("csrw sepc, %0" ::
+                                         "r"(sepc + 4) : "memory");
+                        kernel_ctx_yield(frame);
+                }
                 return sepc + 4;
         }
 

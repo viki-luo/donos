@@ -25,6 +25,7 @@ unsigned kernel_verify(void);
 
 /* R3/R4：外部大脑链路是产品机制，发布镜像同样编入并运行。 */
 #include "../../kernel/include/brainlink.h"
+#include "../../kernel/include/context.h"
 
 /* 打印 Q32.32，带三位小数且保留符号（只打整数会把 -0.5 打成「-0」） */
 static void put_fixed(motion_fixed_t v)
@@ -232,6 +233,10 @@ void kernel_main(u64 hartid, u64 dtb)
 
                 kernel_brainlink_poll(&external_brain, object_now_ns());
                 kernel_task_step(&external_brain.task, object_now_ns());
+
+                /* P2-2：轮转调度——给就绪用户上下文一个时间片；
+                 * 时间片由定时器抢占结束，控制权回到本循环。 */
+                kernel_ctx_rotate();
 
                 /* 大脑在跑：读现场 → base_apply。基座不知道它是谁 */
                 if (active != 0)

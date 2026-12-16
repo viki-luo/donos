@@ -20,6 +20,8 @@ On return the kernel checks CS/SS, user addresses and privilege state, preserves
 
 Unused argument registers must be zero. Success is nonnegative and errors negative.
 
+sys_yield (6) semantics: the call saves the complete user machine state and hands control immediately back to the boot context (the executor); the context survives and is re-scheduled by the rotation, resuming at the trap-return point with return value 0. This is a real cooperative yield, not a placeholder return.
+
 | Number | Name | Arguments | Success |
 |---:|---|---|---|
 | 1 | sys_motion_apply | input_ptr, input_size | 0 |

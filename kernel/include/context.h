@@ -157,6 +157,25 @@ void arch_user_resume(kernel_ctx_regs_t *save, const uint64_t *frame);
  */
 void kernel_ctx_user_tick(void *frame);
 
+/*
+ * P2-2：可运行队列调度。
+ *
+ * kernel_ctx_rotate() 从引导上下文调用（主循环每轮一次）：
+ * 按轮转顺序挑一个 READY 的用户上下文切入一个时间片；时间片由
+ * 定时器抢占结束（或其自行让出/退出），控制权自然回到调用者。
+ * 只调度已标记可抢占的上下文——未标记的仍由显式 switch/看门狗
+ * 管理。无就绪上下文返回 false（发布镜像常态：无用户上下文）。
+ */
+bool kernel_ctx_rotate(void);
+
+/*
+ * 用户态自愿让出（sys_yield 的架构层入口）：
+ * 保存完整用户现场（与时间片切出同一条路径）、切回引导上下文；
+ * 恢复后从陷入返回点（ecall/int 0x80 的下一条指令）继续，返回值 0
+ * 由架构层在保存前写入帧。非用户上下文调用是无害的空操作。
+ */
+void kernel_ctx_yield(void *frame);
+
 /* 当前上下文句柄；0 表示引导上下文（主循环）。 */
 kernel_ctx_t kernel_ctx_current(void);
 

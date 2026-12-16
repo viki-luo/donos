@@ -28,6 +28,7 @@ unsigned kernel_verify(void);
 
 /* R3/R4：外部大脑链路是产品机制，发布镜像同样编入并运行。 */
 #include "../../kernel/include/brainlink.h"
+#include "../../kernel/include/context.h"
 
 /* PIT 频率与每个节拍对应的纳秒数 */
 #define TICK_HZ     100u
@@ -274,6 +275,10 @@ void kernel_main(u32 magic, u32 info)
 
                 kernel_brainlink_poll(&external_brain, object_now_ns());
                 kernel_task_step(&external_brain.task, object_now_ns());
+
+                /* P2-2：轮转调度——给就绪用户上下文一个时间片；
+                 * 时间片由定时器抢占结束，控制权回到本循环。 */
+                kernel_ctx_rotate();
 
                 /* 运行时热插拔：每 100 ms 重扫一次总线 */
                 if (now % (TICK_HZ / 10) == 0)

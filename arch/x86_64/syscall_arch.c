@@ -14,12 +14,16 @@
  *   保留寄存器：除 RAX 外全部 GPR —— 本函数只写基址+72。
  */
 #include "../../kernel/include/syscall.h"
+#include "../../kernel/include/context.h"
 #include <stdint.h>
 
 /* 由 kernel/syscall.c 提供。 */
 int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5,
                                 uint64_t a6);
+
+/* 由 kernel/context.c 提供：sys_yield 的让出路径（不返回到本调用帧）。 */
+void kernel_ctx_yield(void *frame);
 
 /* 由 isr.asm 的 syscall_path 调用；base 指向保存的 r12（最低地址）。 */
 void syscall_dispatch(uint64_t *base)
@@ -36,4 +40,12 @@ void syscall_dispatch(uint64_t *base)
 
         /* 只写返回寄存器；其他 GPR 由 isr_common 原样弹回。 */
         base[9] = (uint64_t)ret;
+
+        /*
+         * P2-2：sys_yield 不返回用户态——写回 a0=0 后按完整现场
+         * 保存并切回引导上下文；恢复时 iretq 从 int 0x80 的下一条
+         * 指令继续，RAX 已是 0。
+         */
+        if (nr == DONOS_SYS_YIELD)
+                kernel_ctx_yield(base);
 }

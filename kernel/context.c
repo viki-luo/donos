@@ -429,3 +429,44 @@ void kernel_ctx_user_tick(void *frame)
         /* 非抢占上下文死循环：强制退出，执行服务不被饿死。 */
         kernel_ctx_exit(KERNEL_CTX_EXIT_WATCHDOG);
 }
+
+/*
+ * P2-2：轮转游标。只覆盖 user_tick/rotate 的调度面；switch 的
+ * 显式语义不变。
+ */
+static unsigned rr_cursor;
+
+bool kernel_ctx_rotate(void)
+{
+        if (current != &boot_ctx)
+                return false;           /* 只从引导上下文调度 */
+
+        for (unsigned k = 0; k < KERNEL_CONTEXT_MAX; k++) {
+                kernel_context_t *c =
+                        &table[(rr_cursor + k) % KERNEL_CONTEXT_MAX];
+
+                if (c->state != KERNEL_CTX_READY ||
+                    !(c->flags & KERNEL_CTX_F_USER) ||
+                    !(c->flags & KERNEL_CTX_F_PREEMPTABLE))
+                        continue;
+                rr_cursor = (unsigned)((rr_cursor + k + 1) %
+                                       KERNEL_CONTEXT_MAX);
+                return kernel_ctx_switch(c->id);
+        }
+        return false;
+}
+
+void kernel_ctx_yield(void *frame)
+{
+        kernel_context_t *me = current;
+
+        if (me == NULL || me == &boot_ctx)
+                return;                 /* 无害空操作，陷入路径照常返回 */
+        if (!(me->flags & KERNEL_CTX_F_USER) ||
+            me->state != KERNEL_CTX_RUNNING)
+                return;
+
+        /* 自愿让出：与时间片切出同一条保存/切换路径；恢复后从
+         * 陷入返回点继续，返回值已由架构层写进帧（a0/rax = 0）。 */
+        ctx_preempt_to_boot(me, frame);
+}
