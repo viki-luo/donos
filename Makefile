@@ -153,15 +153,17 @@ endif
 # 每个架构的「仅自检」文件不同：riscv64 的 mmu.c 是真正的建表代码
 # （无条件需要），而 x86_64 的 mmu.c 只是探测辅助。
 ifeq ($(ARCH),x86_64)
+# kernel/task.c 与 kernel/brainlink.c 是产品机制（R3/R4），已从自检专用
+# 列表拆出：SELFTEST=0 的发布镜像同样编入。见 check-brainlink-release。
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c \
                    arch/x86_64/mmu.c arch/x86_64/mmu_verify.c \
-                   kernel/kernel_verify.c kernel/task.c kernel/brainlink.c
+                   kernel/kernel_verify.c
 SELFTEST_ONLY_PROBE := arch/x86_64/mmu_probe.asm arch/x86_64/syscall_probe.asm
 else
 SELFTEST_ONLY_C := base/verify.c base/bench.c brain/brain_verify.c \
                    monitor/monitor_verify.c arch/riscv64/mmu_verify.c \
-                   kernel/kernel_verify.c kernel/task.c kernel/brainlink.c
+                   kernel/kernel_verify.c
 SELFTEST_ONLY_PROBE := arch/riscv64/mmu_probe.S
 endif
 
@@ -910,6 +912,17 @@ check-drivers:
 check-timed-motion:
 	@bash tools/falsify-timed-motion.sh
 
+# 发布镜像行为门禁：验收过的位置任务引擎与外部大脑链路必须真的在
+# SELFTEST=0 的产品固件里运行，而不是只活在证据构建中。两架构各自
+# 启动发布镜像，受理目标、断开、验证自主完成、去重与半包恢复。
+check-brainlink-release:
+	@set -e; \
+	$(MAKE) ARCH=x86_64 SELFTEST=0 >/dev/null; \
+	$(MAKE) ARCH=riscv64 SELFTEST=0 >/dev/null; \
+	python3 tools/brain_link.py --arch x86_64 --kernel build/x86_64/donos.bin --port 45461; \
+	python3 tools/brain_link.py --arch riscv64 --kernel build/riscv64/donos.bin --port 45462; \
+	echo "  ok   release images run the external brain link"
+
 # 审查修复的回归必须能分别拒绝每一种被修复的缺陷实现。
 # PowerShell 版：不需要 MSYS2 bash，也不依赖 UBSan runtime。
 check-audit-fixes:
@@ -920,5 +933,5 @@ check-audit-fixes:
 # 构建失败或镜像缺失都会让门禁失败，不会静默复用旧产物。
 check-all: check bench-latency check-size check-slim check-brain-variants check-drivers \
            host-test fuzz sanitize check-release check-timed-motion check-audit-fixes \
-           kernel-size
+           check-brainlink-release kernel-size
 	@echo "=== 全部门禁通过 / all gates passed ==="

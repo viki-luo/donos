@@ -149,7 +149,10 @@ def qemu_command(args):
     if qemu is None:
         candidate = Path(rf"C:\msys64\ucrt64\bin\qemu-system-{args.arch}.exe")
         qemu = str(candidate) if candidate.exists() else f"qemu-system-{args.arch}"
-    serial = f"tcp:127.0.0.1:{args.port},server=on,wait=off"
+    # wait=on：QEMU 等首个客户端接入再启动 guest。发布镜像没有自检/基准
+    # 阶段，启动极快；wait=off 时启动输出会在客户端接入前被 TCP chardev
+    # 丢弃，脚本随后 wait_live 永远等不到 live 横幅（实测两架构皆空日志）。
+    serial = f"tcp:127.0.0.1:{args.port},server=on,wait=on"
     cmd = [qemu, "-display", "none", "-serial", serial,
            "-icount", "shift=0,align=off,sleep=off",
            "-kernel", str(args.kernel)]

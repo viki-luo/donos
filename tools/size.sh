@@ -42,13 +42,15 @@ else
         # C-02 把用户态机制（user.o text ≈1.5 KiB + 每上下文用户页表/帧池
         # 48-52 KiB）编入发布镜像——它是机制不是证据。两个引导路径都把
         # .bss 并进文件承载的 .data（x86 PVH 只映射 FileSiz>0 的段；rv
-        # 的链接脚本合并输出段），因此帧池计入 load 与 static_ram，
-        # 预算按实测上调：x86 load 225,300 / static 196,608；
-        # rv load 155,648 / static 192,512。
-        X86_LOAD_MAX=$((232 * 1024))
+        # 的链接脚本合并输出段），因此帧池计入 load 与 static_ram。
+        # R3/R4 评审后，位置任务引擎（kernel/task.c）与外部大脑链路
+        # （kernel/brainlink.c）作为产品机制同样编入发布镜像（约 4 KiB/架），
+        # 预算按实测上调：x86 load 241,684 / static 204,800；
+        # rv load 163,856 / static 204,816。
+        X86_LOAD_MAX=$((240 * 1024))
         X86_STATIC_MAX=$((208 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((160 * 1024))
+        RV_LOAD_MAX=$((168 * 1024))
         RV_STATIC_MAX=$((208 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR=""

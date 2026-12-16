@@ -6,7 +6,7 @@
 
 The brain is an independent host program outside QEMU. DONos owns accepted tasks in the execution layer. A disconnected link only means no new bytes arrive; an accepted task continues autonomously. Communication never blocks the executor.
 
-Current scope: one kernel-owned demo axis and one active task. Capability selection, multiple axes and endpoint IPC belong to later C-04/IPC work.
+The task engine and the link are **product mechanisms**: they are built into the `SELFTEST=0` release firmware and run in its main loop (`make check-brainlink-release` runs this file's whole acceptance against the release images). Current scope: one kernel-owned demo axis and one active task. Capability selection, multiple axes and endpoint IPC belong to later C-04/IPC work.
 
 ## 2. Frames
 
