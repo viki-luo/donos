@@ -36,6 +36,7 @@ void kernel_task_init(kernel_task_t *t)
         t->settle = 0;
         t->done = false;
         t->target_reached = false;
+        t->cancelled = false;
         t->has_limits = false;
         t->limit_min = 0;
         t->limit_max = 0;
@@ -106,6 +107,7 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
         t->settle = 0;
         t->done = false;
         t->target_reached = false;
+        t->cancelled = false;
         t->has_limits = has_limits;
         t->limit_min = limit_min;
         t->limit_max = limit_max;
@@ -201,6 +203,11 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns)
         if (t == NULL || t->wire == WIRE_NONE)
                 return false;
         if (t->fault != KERNEL_TASK_FAULT_NONE) {
+                update_stop(t, now_ns);
+                return true;
+        }
+        if (t->cancelled) {
+                /* 评审 P2-3：取消只走停止确认路径，绝不报告 done。 */
                 update_stop(t, now_ns);
                 return true;
         }
@@ -315,4 +322,31 @@ bool kernel_task_stop_confirmed(const kernel_task_t *t)
 bool kernel_task_stop_unconfirmed(const kernel_task_t *t)
 {
         return t != NULL && t->stop_unconfirmed;
+}
+
+/*
+ * 评审 P2-3：显式取消。发出停止请求并置 cancelled（幂等：无活动
+ * 任务时返回 false，状态不变）；取消的任务绝不报告 done。
+ */
+bool kernel_task_cancel(kernel_task_t *t, u64 now_ns)
+{
+        if (t == NULL || t->wire == WIRE_NONE || t->done ||
+            t->fault != KERNEL_TASK_FAULT_NONE || t->cancelled)
+                return false;
+        t->cancelled = true;
+        if (request_stop(t, now_ns) != MOTION_OK)
+                t->rejected_cmds++;
+        update_stop(t, now_ns);
+        return true;
+}
+
+bool kernel_task_active(const kernel_task_t *t)
+{
+        return t != NULL && t->wire != WIRE_NONE && !t->done &&
+               !t->cancelled && t->fault == KERNEL_TASK_FAULT_NONE;
+}
+
+bool kernel_task_cancelled(const kernel_task_t *t)
+{
+        return t != NULL && t->cancelled;
 }

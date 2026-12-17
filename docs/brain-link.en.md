@@ -27,6 +27,11 @@ The checksum is the low 16 bits of the byte-wise sum over header and payload. On
 
 - `type=0x01 BL_REQ_TASK`: a 32-byte payload containing `request_id:u32`, `target:i64`, `tolerance:i64`, `rate:i64`, `period_ns:u32`, in that order. Position and rate use Q32.32.
 - `type=0x02 BL_REQ_QUERY`: empty payload.
+- `type=0x03 BL_REQ_CANCEL`: empty payload. Cancels the current active task (issues a stop request, sets `cancelled`); idempotent — an ACCEPT is returned even with no active task.
+
+### Busy and replacement semantics
+
+While an active task exists (accepted, not finished, not cancelled, fault-free), a task request carrying a **new** `request_id` is refused (`BL_REJ_BUSY`) and the active task stays intact; replacement requires CANCEL first, or waiting for completion. A retry of the same `request_id` is always ACKed (deduplication takes precedence over the busy check) and never restarts the task. `request_id` uniqueness is the brain's per-session duty; after a DONos restart `last_request` resets to zero and no task survives the reboot (a reconnect is a new session).
 
 ### Receipts
 
@@ -34,7 +39,7 @@ Receipt frames are encoded on the serial line as hexadecimal rows (two hex chara
 
 - `0x81 ACCEPT`: `request_id:u32`. A duplicate request is acknowledged but never restarts the task.
 - `0x82 REJECT`: `request_id:u32`, `len_seen:u8`, `reason:u8`.
-- `0x83 STATUS`: a 16-byte payload containing `request_id:u32`, `done:u8`, `command_zero:u8`, `stop_requested:u8`, `stop_confirmed:u8`, `fault:u8`, `target_reached:u8`, `stop_unconfirmed:u8`, `reserved:u8`, `position_m:i32`, in that order.
+- `0x83 STATUS`: a 16-byte payload containing `request_id:u32`, `done:u8`, `command_zero:u8`, `stop_requested:u8`, `stop_confirmed:u8`, `fault:u8`, `target_reached:u8`, `stop_unconfirmed:u8`, `cancelled:u8`, `position_m:i32`, in that order.
 
 `done` means "target held and stop confirmed": in device mode this requires a fresh post-request zero-speed sample; the no-device model confirms when the zero command is accepted. `target_reached` only says the position error entered the tolerance band, independently of stop confirmation. `fault` carries the task fault enum (0 = none). `position_m` is the whole-metres part of position; the object state interface remains the source of exact position.
 

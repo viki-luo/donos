@@ -102,8 +102,6 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
         u8 len = hdr[3];
         u8 out[BRAINLINK_MAX_PAYLOAD];
 
-        (void)now_ns;
-
         if (type == BL_REQ_TASK) {
                 u32 request = len >= 4 ? ld32(payload) : 0;
 
@@ -118,6 +116,14 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
                          */
                         st32(out, request);
                         reply(b, BL_RSP_ACCEPT, seq, out, 4);
+                        return 1;
+                }
+                /*
+                 * 评审 P2-3：忙碌拒绝。活动任务未完成时，新 request_id
+                 * 被拒且活动任务原样保留；替换必须先 CANCEL（或等完成）。
+                 */
+                if (kernel_task_active(&b->task)) {
+                        reject(b, seq, request, len, BL_REJ_BUSY);
                         return 1;
                 }
                 if (!kernel_task_start(&b->task, b->axis,
@@ -135,10 +141,23 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
                 return 1;
         }
 
+        if (type == BL_REQ_CANCEL) {
+                u8 out[4];
+
+                /*
+                 * 评审 P2-3：取消幂等——无论是否有活动任务都回 ACCEPT，
+                 * 真实状态由 STATUS 的 cancelled/done 位反映。
+                 */
+                st32(out, b->last_request);
+                (void)kernel_task_cancel(&b->task, now_ns);
+                reply(b, BL_RSP_ACCEPT, seq, out, 4);
+                return 1;
+        }
+
         if (type == BL_REQ_QUERY) {
                 object_state_t st;
 
-                /* 评审 P1：STATUS 携带完整停止/故障状态，不再只有一个 done 位。 */
+                /* 评审 P1/P2-3：STATUS 携带完整停止/故障/取消状态。 */
                 st32(out, b->last_request);
                 out[4] = (u8)(kernel_task_done(&b->task) ? 1 : 0);
                 out[5] = (u8)(object_commanded_is_zero(b->task.wire) ? 1 : 0);
@@ -147,7 +166,7 @@ static unsigned handle_frame(kernel_brainlink_t *b, u64 now_ns,
                 out[8] = (u8)kernel_task_fault(&b->task);
                 out[9] = (u8)(kernel_task_target_reached(&b->task) ? 1 : 0);
                 out[10] = (u8)(kernel_task_stop_unconfirmed(&b->task) ? 1 : 0);
-                out[11] = 0;
+                out[11] = (u8)(kernel_task_cancelled(&b->task) ? 1 : 0);
                 if (object_state(b->task.wire, &st))
                         st32(out + 12, (u32)(st.position[0] >> 32));
                 else

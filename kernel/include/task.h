@@ -34,6 +34,7 @@ typedef struct {
         unsigned     settle;        /* 已连续到位多少个周期 */
         bool         done;          /* 到位保持且停止已确认（评审 P1 语义） */
         bool         target_reached;/* 位置误差已进入容差（与停止确认独立） */
+        bool         cancelled;     /* 评审 P2-3：被 CANCEL 显式取消 */
 
         /* 评审 P1：自述行程限位（受理时捕获，运动全程连续检查）。 */
         bool           has_limits;
@@ -92,5 +93,11 @@ bool kernel_task_aborted(const kernel_task_t *t);
 bool kernel_task_stop_requested(const kernel_task_t *t);
 bool kernel_task_stop_confirmed(const kernel_task_t *t);
 bool kernel_task_stop_unconfirmed(const kernel_task_t *t);
+
+/* 评审 P2-3：显式取消与活动判定。取消发出停止请求、置 cancelled；
+ * 取消的任务绝不报告 done。active = 已受理、未完成、未取消、无故障。 */
+bool kernel_task_cancel(kernel_task_t *t, u64 now_ns);
+bool kernel_task_active(const kernel_task_t *t);
+bool kernel_task_cancelled(const kernel_task_t *t);
 
 #endif /* DONOS_KERNEL_TASK_H */

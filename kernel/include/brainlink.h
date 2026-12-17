@@ -33,7 +33,7 @@
 /* 帧 type（DONos → 大脑） */
 #define BL_RSP_ACCEPT 0x81u   /* 载荷 4B：request_id */
 #define BL_RSP_REJECT 0x82u   /* 载荷 6B：request_id, len_seen, reason */
-#define BL_RSP_STATUS 0x83u   /* 载荷 16B：request_id, done, cmd_zero, stop_requested, stop_confirmed, fault, target_reached, stop_unconfirmed, reserved, position_m */
+#define BL_RSP_STATUS 0x83u   /* 载荷 16B：request_id, done, cmd_zero, stop_requested, stop_confirmed, fault, target_reached, stop_unconfirmed, cancelled, position_m */
 
 /* REJECT reason */
 #define BL_REJ_BAD_VER   1u
@@ -43,6 +43,7 @@
 #define BL_REJ_BAD_LEN   5u
 #define BL_REJ_BAD_PARAM 6u
 #define BL_REJ_RX_TIMEOUT 7u
+#define BL_REJ_BUSY      8u   /* 评审 P2-3：活动任务未完成，拒绝替换 */
 
 typedef struct {
         wire_t       axis;           /* 本链路控制的轴（内核自持物件） */

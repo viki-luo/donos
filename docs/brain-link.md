@@ -27,6 +27,11 @@
 
 - `type=0x01 BL_REQ_TASK`：载荷 32 字节，依次为 `request_id:u32`、`target:i64`、`tolerance:i64`、`rate:i64`、`period_ns:u32`。位置和速率为 Q32.32。
 - `type=0x02 BL_REQ_QUERY`：空载荷。
+- `type=0x03 BL_REQ_CANCEL`：空载荷。取消当前活动任务（发出停止请求、置 `cancelled`）；幂等——无活动任务时同样回 ACCEPT。
+
+### 忙碌与替换语义
+
+活动任务（已受理、未完成、未取消、无故障）存在时，携带**新** `request_id` 的任务请求被拒绝（`BL_REJ_BUSY`），活动任务原样保留；替换必须先 CANCEL 或等任务完成。同一 `request_id` 的重发永远回 ACCEPT（去重优先于忙碌判定），不重启任务。`request_id` 由大脑保证会话内唯一；DONos 重启后 `last_request` 归零、任务不跨重启存续（重连即视为新会话）。
 
 ### 回执
 
@@ -34,7 +39,7 @@
 
 - `0x81 ACCEPT`：`request_id:u32`。重复请求只回执，不重启任务。
 - `0x82 REJECT`：`request_id:u32`、`len_seen:u8`、`reason:u8`。
-- `0x83 STATUS`：载荷 16 字节，依次为 `request_id:u32`、`done:u8`、`command_zero:u8`、`stop_requested:u8`、`stop_confirmed:u8`、`fault:u8`、`target_reached:u8`、`stop_unconfirmed:u8`、`reserved:u8`、`position_m:i32`。
+- `0x83 STATUS`：载荷 16 字节，依次为 `request_id:u32`、`done:u8`、`command_zero:u8`、`stop_requested:u8`、`stop_confirmed:u8`、`fault:u8`、`target_reached:u8`、`stop_unconfirmed:u8`、`cancelled:u8`、`position_m:i32`。
 
 `done` 表示「到位保持且停止已确认」：设备模式下要求停止请求之后的新鲜零速采样，无设备模型以零命令被接受为确认。`target_reached` 只表示位置误差进入容差，与停止确认独立。`fault` 取任务故障枚举值（0=无）。`position_m` 是位置的整数米部分；精确位置仍由物件状态接口提供。
 
