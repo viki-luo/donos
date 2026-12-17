@@ -45,6 +45,8 @@ mandatory; see [docs/CONTRIBUTING.md](CONTRIBUTING.md).*
    *Measured numbers, and an explicit list of what is **not** done.*
 5. **[brain-link.md](brain-link.md)** / **[brain-link.en.md](brain-link.en.md)** — 外部大脑协议、断线自主与停止确认边界。
    *External-brain protocol, autonomy after disconnect, and stop-confirmation boundaries.*
+6. **[hardware-bench.md](hardware-bench.md)** / **[hardware-bench.en.md](hardware-bench.en.md)** — 真实单轴台架：选型约束、采购清单与验收步骤。
+   *Real single-axis bench: board constraints, procurement list and acceptance steps.*
 
 ## 文档的诚实性要求 / Honesty requirement for docs
 

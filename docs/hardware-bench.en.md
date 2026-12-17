@@ -1,79 +1,84 @@
-# Real-hardware bench acceptance protocol
+# Real single-axis bench acceptance plan (P3)
 
-This protocol covers acceptance that software tests cannot replace. No physical motor, encoder or bench log ships with this repository, so this is a **procedure to execute**, not evidence that acceptance has already happened.
+[中文](hardware-bench.md)
 
-## 1. Minimum bench
+## 1. Goal and boundary
 
-- One wheel or joint with an independent encoder.
-- A real driver connected to the DONos motion interface.
-- A way to independently induce driver refusal, encoder disconnection and reference-object removal.
-- A monotonic clock shared by commands and samples.
-- Emergency stop, current limiting and mechanical guarding; initial tests must be attended.
+On a real controller board + motor + driver + encoder, validate the core promises already proven under QEMU on the software side:
 
-Never substitute commanded values for encoder measurements. Driver acceptance is not physical motion, and accepted zero velocity is not physical rest.
+- after the brain (an external host program) disconnects, DONos autonomously completes an accepted "reach target position and stop" task;
+- stall, feedback loss and travel-limit hits trigger local protection that aborts first;
+- stop request and stop confirmation stay separate; "stopped" is never faked.
 
-## 2. Log format
+Boundary: this plan excludes electrical safety certification, certified e-stop hardware design, and power-loss holding (brake) selection; those are follow-on designs that need the bench data as input.
 
-Emit one JSON object per execution opportunity. Velocities and positions are Q32.32 integers and times are integer nanoseconds on one shared monotonic timeline.
+## 2. Architecture constraints (they decide the board)
 
-Required fields:
+Hard dependencies of the current DONos riscv64 port:
 
-```text
-timestamp_ns, command_sequence,
-command_linear_q, command_angular_q,
-dispatch_result, dispatch_at_ns,
-sample_result, sample_attempt_at_ns, sample_success_at_ns,
-measured_linear_q, measured_angular_q, measured_position_q,
-frame_wire, feedback_age_ns
-```
-
-`dispatch_result`: `pending / accepted / failed / blocked_frame / no_callback / blocked_timed`.
-
-`sample_result`: `untried / ok / failed / no_callback`.
-
-Timed motion also records:
-
-```text
-timed_state, requested_at_ns, started_at_ns, deadline_ns,
-expired_at_ns, zero_requested_at_ns, zero_accepted_at_ns,
-stop_since_ns, confirmed_stop_at_ns, stop_max_sample_age_ns
-```
-
-Stop confirmation requires a zero request, driver acceptance of zero, and independent feedback that remains within the allowed age and stop threshold for the required hold. Never edit a rejected log to manufacture a pass; fix the underlying defect.
-
-## 3. Scenarios and pass conditions
-
-| Scenario | Action | Required observation |
+| Dependency | Where | Note |
 |---|---|---|
-| Normal motion | Run both directions for known intervals | Encoder position changes independently of the command |
-| Stall | Restrain motion under guarded conditions | Driver may accept, while the monitor reports command/measured drift |
-| Driver refusal | Make `set_velocity` return failure | `FAILED` and `MON_E_DISPATCH`, never misreported as stall or rest |
-| Encoder loss | Keep the driver online and disconnect feedback | Historical value retained but feedback invalid, `MON_E_FEEDBACK`, corrective commands stop |
-| Broken frame | Keep the direct parent online and remove an ancestor | Old-frame dispatch blocked, independent sampling continues, frame fault visible |
-| Hot plug | Replace the device and reuse its slot | No inherited feedback validity or old timed task |
-| Timed stop | Run a timed task to expiry | Expiry, zero request, acceptance and feedback-confirmed stop have separate times and measured latency |
+| RV64IMA(C) ISA | port target `rv64imac` | RV32 is unusable (trap frame and pointers are 64-bit) |
+| Sv39 paging | C-02 user isolation (page-table construction) | user-mode isolation is built entirely on paging; an MMU-less chip cannot run the existing isolation model |
+| SBI boot convention | `boot.S` + OpenSBI (QEMU `-bios default`) | on real silicon, the T-Head OpenSBI D1 branch substitutes |
+| 16550-compatible UART | `console.c` | QEMU virt at 0x10000000; Allwinner D1s at 0x02500000, also 16550-compatible |
+| CLINT/SBI timer | `trap.c` (SBI TIME extension) | D1s also goes through SBI TIME |
 
-Structural checks:
+**Conclusion: the board must be an RV64 chip with an MMU (Sv39).** K210 (RV64IMAC, no MMU) is cheap and matches the ISA, but cannot run the existing user-isolation model — choosing it means starting a "no-page-table port" that silently drops the C-02 core guarantee. Not the first bench target.
 
-```sh
-python3 tools/bench_log.py bench.jsonl --expect driver-refusal
-python3 tools/bench_log.py bench.jsonl --expect feedback-loss
-python3 tools/bench_log.py bench.jsonl --expect broken-frame
-python3 tools/bench_log.py bench.jsonl --expect confirmed-stop
-```
+## 3. Procurement list (budget 100 RMB for board/driver/encoder)
 
-The validator checks structure and the presence of the named scenario only. Normal motion, stall, hot plug, measurement accuracy and stopping latency require bench records and human review; `--expect` does not infer them.
+| Item | Recommendation | Role | Ref. price |
+|---|---|---|---|
+| Board | Sipeed LicheePi Zero (D1s, C906 RV64 + Sv39, 16 MiB SiP DDR) | runs the DONos riscv64 release image | ~99 RMB (WiFi variant; bare/second-hand lower) |
+| USB-UART | CH340/CP2102 dongle | brain link (brain_link over a PC serial port) | ~3–8 RMB |
+| Driver (brushed DC) | TB6612FNG module | PWM + direction, dual channel | ~5–8 RMB |
+| Driver (stepper) | ULN2003 (28BYJ-48) or A4988 | pulse/half-step drive | ~3–10 RMB |
+| Encoder | AS5600 magnetic encoder (I²C) | position feedback (magnet ring on shaft) | ~10–15 RMB |
+| Misc | jumper wires/headers/breadboard | wiring | ~5 RMB |
 
-## 4. Endurance and stopping latency
+Budget reading:
 
-- Complete one hour of continuous operation, then eight hours.
-- At least 1000 hot-plug cycles, 100000 command switches, and 1000 feedback and driver-failure recoveries each.
-- Check for handle resurrection, sequence wrap, feedback-time regression, task inheritance across devices, memory growth and unreported faults.
-- Cover normal timed stop, refused zero, feedback loss and recovery, missed cycles and task replacement.
-- Report p50/p99/max for expiry-to-zero-request, zero-request-to-driver-acceptance, and acceptance-to-feedback-confirmed-stop using the real bench clock.
+- If the motor **already has** a hall/optical encoder: drop the AS5600, total ~107–122 RMB, close to budget;
+- With an external AS5600: ~120–135 RMB, 20–35 over;
+- Ways back inside budget: sale/bare-board pricing, or defer the encoder to a second order. **Do not** switch to an MMU-less chip just to fit the budget — that silently discards the accepted isolation and protection semantics.
 
-The host soak test `build/host/test_soak.exe` covers 200000 command switches and 4000 hot-plug cycles; it is not a substitute for these hardware hours.
+(Prices are typical ranges; confirm with local sellers before ordering. This document does not bind to any shop.)
 
-## 5. Release threshold
+Motor type is the **only open item** for driver selection: brushed DC → TB6612FNG; stepper → one of the two above; BLDC (ESC + protocol) is out of scope for this phase. Confirm the motor type before ordering.
 
-Claim bench acceptance only for identified hardware at identified conditions, with reviewable logs, hardware model, firmware commit, wiring/parameters, scenarios, faults and outcomes. Never generalise this to “all hardware works” or “safe unattended operation”. Leave unexecuted items explicitly unverified.
+## 4. Software porting work (a board layer)
+
+The release image runs on QEMU virt; real silicon needs a board layer — semantic code stays untouched:
+
+| Task | Content | Size |
+|---|---|---|
+| New `arch/riscv64/board/` layer | UART base/clock, CLINT or SBI timer, GPIO/PWM pin map | small (mostly constants plus a little init) |
+| Boot path | D1s BootROM → OpenSBI (T-Head D1 branch) in SPI flash → `boot.S`; flashing flow | medium (first flash-and-boot debugging dominates) |
+| `console.c` | UART base becomes a board macro; add baud/divisor init | small |
+| `trap.c` timer | keep SBI TIME (same path as QEMU) if possible; fall back to direct CLINT if not | small |
+| PWM/driver interface | `motion_device_ops_t.set_velocity`: duty-cycle to speed; AS5600 `sample_at`: angle to position | medium (unit conversion stays in the device layer per decision 35) |
+| I²C (AS5600) | bit-bang or hardware I²C driver | medium |
+
+Semantic code (base/, kernel/task.c, kernel/brainlink.c) takes **zero changes** — that is the point of the layering: the device becomes real, the mechanism does not move.
+
+## 5. Bench acceptance steps (the hardware counterparts of the QEMU evidence)
+
+| # | Scenario | Pass criterion |
+|---|---|---|
+| B-01 | Boot | release image starts from flash, live loop runs, serial interactive |
+| B-02 | Brain accepts | brain_link.py accepts a target over the real serial link (ACCEPT) |
+| B-03 | Autonomy after disconnect | with the brain gone, the motor reaches the target and stops on its own |
+| B-04 | Stop confirmation | done is reported only on fresh post-request zero-speed encoder feedback |
+| B-05 | Stall | hold the motor shaft by hand; stall protection aborts and logs |
+| B-06 | Feedback loss | pull the magnet ring/cut the encoder line; task aborts without faking "stopped" |
+| B-07 | Travel limit | measured position beyond the soft limit aborts locally |
+| B-08 | Retry | reconnect after disconnect and re-send the same request; no repeat motion |
+| B-09 | Partial frame | partial frame then disconnect-reconnect; nothing accepted, link recovers |
+| B-10 | Reboot | power cycle: recognised as a new session; no automatic task resume (A-12 semantics) |
+| B-11 | Timing | record fault trigger → stop request → driver accepted → feedback confirmed |
+| B-12 | Boundary statement | report stopping distance/remaining travel as input for later safety design |
+
+## 6. Evidence and sign-off
+
+For each scenario keep: the serial log (brain_link serial log), video or photos, and measurements. Once all pass, record the bench results and remaining limitations in the CHANGELOG; only then may DONos "done" reports be bound to the physical facts of a real motor.
