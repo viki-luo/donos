@@ -30,7 +30,7 @@ if [ "$SELFTEST" = "1" ]; then
         # 预算按页对齐上调，仍保留余量捕捉意外膨胀。
         # 注意：两个引导路径都把 .bss 并进文件承载的 .data（x86 PVH 只
         # 映射 FileSiz>0 的段），用户帧池因此计入 load/static_ram 口径。
-        X86_LOAD_MAX=$((372 * 1024))
+        X86_LOAD_MAX=$((376 * 1024))
         X86_STATIC_MAX=$((262 * 1024))
         X86_STACK_MAX=$((64 * 1024))
         RV_LOAD_MAX=$((296 * 1024))

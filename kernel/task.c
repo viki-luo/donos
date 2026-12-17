@@ -81,6 +81,14 @@ bool kernel_task_start(kernel_task_t *t, wire_t wire, u64 period_ns,
                 return false;
 
         /*
+         * 真机前整改：上一任务未释放（停止未确认）时拒绝一切新任务，
+         * 与 brainlink 的 BUSY 拒绝同一语义，双保险——在未证明静止
+         * 的轴上重新通电不可接受。
+         */
+        if (kernel_task_active(t))
+                return false;
+
+        /*
          * 评审 P1：受理必须事务化。先完成全部校验，最后才写入任务
          * 结构 —— 一个被拒绝的越限目标绝不能覆盖正在执行的合法任务
          * （「拒绝请求不得影响已接受任务」）。限位信息同时保存下来，
@@ -140,24 +148,12 @@ static motion_status_t submit_cmd(kernel_task_t *t, u64 now_ns,
         return base_apply(now_ns, &ev);
 }
 
-static motion_status_t request_stop(kernel_task_t *t, u64 now_ns)
+static void request_stop(kernel_task_t *t, u64 now_ns)
 {
         if (t->stop_requested)
-                return MOTION_OK;   /* 已请求过：不重复发零 */
+                return;   /* 首次请求时刻不覆盖：其后才有资格确认停止 */
         t->stop_requested = true;
         t->stop_requested_at_ns = now_ns;
-        return submit_cmd(t, now_ns, 0);
-}
-
-static void abort_task(kernel_task_t *t, kernel_task_fault_t fault,
-                       u64 now_ns)
-{
-        if (t->fault != KERNEL_TASK_FAULT_NONE)
-                return;
-        t->fault = fault;
-        t->settle = 0;
-        if (request_stop(t, now_ns) != MOTION_OK)
-                t->rejected_cmds++;
 }
 
 static void update_stop(kernel_task_t *t, u64 now_ns)
@@ -167,6 +163,14 @@ static void update_stop(kernel_task_t *t, u64 now_ns)
 
         if (!t->stop_requested || t->stop_confirmed)
                 return;
+
+        /*
+         * 真机前整改：停止不是一次性事件。零命令未确认前，每个控制
+         * 周期都重发 —— 首次派发失败、或设备短暂离线后恢复，都不能
+         * 让上一条非零命令留在驱动器里。拒绝计入 rejected_cmds。
+         */
+        if (submit_cmd(t, now_ns, 0) != MOTION_OK)
+                t->rejected_cmds++;
 
         if (!object_has_device(t->wire)) {
                 /* 无设备的自积分模型：零命令被接受即其停止语义。 */
@@ -193,6 +197,17 @@ static void update_stop(kernel_task_t *t, u64 now_ns)
             elapsed_ns(now_ns, t->stop_requested_at_ns) >=
                     t->max_sample_age_ns)
                 t->stop_unconfirmed = true;
+}
+
+static void abort_task(kernel_task_t *t, kernel_task_fault_t fault,
+                       u64 now_ns)
+{
+        if (t->fault != KERNEL_TASK_FAULT_NONE)
+                return;
+        t->fault = fault;
+        t->settle = 0;
+        request_stop(t, now_ns);
+        update_stop(t, now_ns);   /* 立即派发零命令，不留非零命令在驱动器 */
 }
 
 bool kernel_task_step(kernel_task_t *t, u64 now_ns)
@@ -273,12 +288,11 @@ bool kernel_task_step(kernel_task_t *t, u64 now_ns)
                  * 时就向外报告完成。
                  */
                 t->target_reached = true;
-                if (request_stop(t, now_ns) != MOTION_OK)
-                        t->rejected_cmds++;
+                request_stop(t, now_ns);
+                update_stop(t, now_ns);   /* 零命令重发 + 停止确认检查 */
                 t->settle++;
                 if (t->settle >= 2 && t->stop_confirmed)
                         t->done = true;
-                update_stop(t, now_ns);
                 return true;
         }
 
@@ -334,16 +348,25 @@ bool kernel_task_cancel(kernel_task_t *t, u64 now_ns)
             t->fault != KERNEL_TASK_FAULT_NONE || t->cancelled)
                 return false;
         t->cancelled = true;
-        if (request_stop(t, now_ns) != MOTION_OK)
-                t->rejected_cmds++;
-        update_stop(t, now_ns);
+        request_stop(t, now_ns);
+        update_stop(t, now_ns);   /* 立即派发零命令 */
         return true;
 }
 
+/*
+ * 真机前整改：active = 轴仍被本任务占用。任务从受理起持有轴，
+ * 直到停止被确认后才释放 —— done、或（取消/故障且停止已确认）。
+ * 未确认停止的取消/故障任务继续占用：上一条命令可能还在驱动器里，
+ * 此刻接受新任务就是在未证明静止的轴上重新通电。设备离线导致的
+ * 永久未确认会一直占用该轴（直到重启），这是如实的安全姿态。
+ */
 bool kernel_task_active(const kernel_task_t *t)
 {
-        return t != NULL && t->wire != WIRE_NONE && !t->done &&
-               !t->cancelled && t->fault == KERNEL_TASK_FAULT_NONE;
+        if (t == NULL || t->wire == WIRE_NONE || t->done)
+                return false;
+        if (t->cancelled || t->fault != KERNEL_TASK_FAULT_NONE)
+                return !t->stop_confirmed;
+        return true;
 }
 
 bool kernel_task_cancelled(const kernel_task_t *t)

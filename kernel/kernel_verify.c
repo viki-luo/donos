@@ -476,13 +476,17 @@ static uint8_t stack_a[4096] __attribute__((aligned(16)));
 static uint8_t stack_b[4096] __attribute__((aligned(16)));
 static uint8_t stacks[KERNEL_CONTEXT_MAX + 1][1024] __attribute__((aligned(16)));
 
-/* R4 故障注入设备：命令、反馈和积分彼此独立，绝不用命令冒充实测。 */
+/* R4 故障注入设备：命令、反馈和积分彼此独立，绝不用命令冒充实测。
+ * 真机前整改：refuse 模拟驱动器拒收；last_attempt 记录最后一次
+ * 被请求的速度（含被拒请求），用于证明「零命令确实被反复尝试」。 */
 typedef struct {
         object_state_t state;
         motion_fixed_t command;
+        motion_fixed_t last_attempt;
         u64 last_sample_ns;
         bool sample_ok;
         bool integrate;
+        bool refuse;
 } r4_plant_t;
 
 static bool r4_set_velocity(void *ctx, const motion_fixed_t linear[3],
@@ -491,6 +495,9 @@ static bool r4_set_velocity(void *ctx, const motion_fixed_t linear[3],
         r4_plant_t *p = (r4_plant_t *)ctx;
 
         (void)angular;
+        p->last_attempt = linear[0];
+        if (p->refuse)
+                return false;
         p->command = linear[0];
         return true;
 }
@@ -1236,6 +1243,189 @@ unsigned kernel_verify(void)
 #undef BL_BUILD_TASK
         }
 
+        /*
+         * ---- 真机前整改 A：取消/故障在停止确认前不释放轴 ----
+         * 设备模型下，CANCEL 只请求停止；驱动器接受零命令且编码器
+         * 采样到零速之前，替换请求一律 BUSY。确认后新任务才可受理。
+         */
+        {
+#define BL_BUILD_TASK(fld, req, tgt, tol, rate, period) do {            \
+                        u8 *p_ = (fld); u16 s_ = 0; unsigned i_;        \
+                        p_[0] = 1; p_[1] = 0x01; p_[2] = 0; p_[3] = 32; \
+                        p_[4] = (u8)(req); p_[5] = (u8)((req) >> 8);    \
+                        p_[6] = (u8)((req) >> 16); p_[7] = (u8)((req) >> 24); \
+                        p_[8] = (u8)(tgt); p_[9] = (u8)((tgt) >> 8);    \
+                        p_[10] = (u8)((tgt) >> 16); p_[11] = (u8)((tgt) >> 24); \
+                        p_[12] = (u8)((tgt) >> 32); p_[13] = (u8)((tgt) >> 40); \
+                        p_[14] = (u8)((tgt) >> 48); p_[15] = (u8)((tgt) >> 56); \
+                        p_[16] = (u8)(tol); p_[17] = (u8)((tol) >> 8);  \
+                        p_[18] = (u8)((tol) >> 16); p_[19] = (u8)((tol) >> 24); \
+                        p_[20] = (u8)((tol) >> 32); p_[21] = (u8)((tol) >> 40); \
+                        p_[22] = (u8)((tol) >> 48); p_[23] = (u8)((tol) >> 56); \
+                        p_[24] = (u8)(rate); p_[25] = (u8)((rate) >> 8); \
+                        p_[26] = (u8)((rate) >> 16); p_[27] = (u8)((rate) >> 24); \
+                        p_[28] = (u8)((rate) >> 32); p_[29] = (u8)((rate) >> 40); \
+                        p_[30] = (u8)((rate) >> 48); p_[31] = (u8)((rate) >> 56); \
+                        p_[32] = (u8)(period); p_[33] = (u8)((period) >> 8); \
+                        p_[34] = (u8)((period) >> 16); p_[35] = (u8)((period) >> 24); \
+                        for (i_ = 0; i_ < 36; i_++) s_ = (u16)(s_ + p_[i_]); \
+                        p_[36] = (u8)(s_ & 0xFFu); p_[37] = (u8)(s_ >> 8); \
+                } while (0)
+                wire_t w = object_plug(89, 5000000ULL);
+                r4_plant_t plant;
+                kernel_brainlink_t bl;
+                u8 f[BRAINLINK_MAX_FRAME];
+                u8 cf[8];
+                u32 stepped = 0;
+                u64 now = object_now_ns();
+
+                r4_plant_init(&plant, true, true);
+                object_attach_device(w, &r4_ops, &plant);
+                kernel_brainlink_init(&bl, w);
+                kernel_task_set_safety(&bl.task, 100 * 5000000ULL,
+                                       50 * 5000000ULL, 5 * 5000000ULL);
+                /* 决定 16：物件首个 sighting 只排期、不派发不采样。
+                 * 先跑一次，后续 object_run 才真正步进。 */
+                object_run(now, &stepped);
+
+                /* 受理 request 40（设备轴，目标 1 m） */
+                BL_BUILD_TASK(f, 40, 1LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("the device-axis task is accepted",
+                      kernel_task_active(&bl.task));
+
+                /* CANCEL：请求停止；确认前轴仍被占用 */
+                cf[0] = 1; cf[1] = 0x03; cf[2] = 3; cf[3] = 0;
+                cf[4] = 7; cf[5] = 0;          /* sum = 1+3+3 */
+                kernel_brainlink_feed(&bl, now, cf, 6);
+                check("a cancelled device task keeps the axis until confirmed",
+                      kernel_task_cancelled(&bl.task) &&
+                      kernel_task_stop_requested(&bl.task) &&
+                      !kernel_task_stop_confirmed(&bl.task) &&
+                      kernel_task_active(&bl.task) &&
+                      !kernel_task_done(&bl.task));
+
+                /* 确认前的替换请求 → BUSY，取消状态原样保留 */
+                BL_BUILD_TASK(f, 41, 2LL << 32, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a replacement before stop confirmation is refused",
+                      kernel_task_cancelled(&bl.task) &&
+                      !kernel_task_stop_confirmed(&bl.task) &&
+                      bl.last_request == 40);
+
+                /* 设备采到停止请求后的零速 → 确认 → 释放轴 */
+                now += 5000000ULL;
+                kernel_task_step(&bl.task, now);   /* 零命令重发 */
+                object_run(now, &stepped);         /* 零派发 + 零速采样 */
+                kernel_task_step(&bl.task, now);   /* 确认 */
+                check("a confirmed cancel releases the axis",
+                      kernel_task_stop_confirmed(&bl.task) &&
+                      !kernel_task_active(&bl.task) &&
+                      !kernel_task_done(&bl.task));
+
+                /* 确认之后新任务才可受理 */
+                BL_BUILD_TASK(f, 42, 1073741824LL, 42949673LL, 1LL << 32,
+                              5000000u);
+                kernel_brainlink_feed(&bl, now, f, 4 + 32 + 2);
+                check("a fresh task is accepted once the stop is confirmed",
+                      kernel_task_active(&bl.task) &&
+                      bl.task.target == 1073741824LL &&
+                      !kernel_task_cancelled(&bl.task) &&
+                      bl.last_request == 42);
+
+                object_unplug(w);
+#undef BL_BUILD_TASK
+        }
+
+        /*
+         * ---- 真机前整改 B：零命令被驱动器拒绝时持续重发 ----
+         * 停止请求后驱动器拒收：每个周期都重试零命令（last_attempt==0），
+         * 不报告 done、不释放轴；新鲜但非零的反馈不能确认停止；
+         * 驱动恢复后零命令被接受、零速采样确认、任务正常完成，
+         * rejected_cmds 与 stop_unconfirmed 作为真实证据保留。
+         */
+        {
+                wire_t w = object_plug(88, 5000000ULL);
+                r4_plant_t plant;
+                kernel_task_t task;
+                object_device_status_t ds;
+                u32 stepped = 0;
+                u64 now = object_now_ns();
+                unsigned i;
+
+                r4_plant_init(&plant, true, false);   /* 采样新鲜；仅驱动器拒收 */
+                object_attach_device(w, &r4_ops, &plant);
+                kernel_task_init(&task);
+                kernel_task_set_safety(&task, 100 * 5000000ULL,
+                                       50 * 5000000ULL, 5 * 5000000ULL);
+                check("a refusing-driver task starts",
+                      kernel_task_start(&task, w, 5000000ULL,
+                                        1073741824LL, 42949673LL,
+                                        1LL << 32));
+
+                /* 驱动到「速率命令已进驱动器、反馈已新鲜」：头两拍被
+                 * 新鲜度门禁止发命令（尚无任何采样），第三拍起才真正
+                 * 发速率 —— 这正是要测试的前提。 */
+                for (i = 0; i < 4; i++) {
+                        now += 5000000ULL;
+                        kernel_task_step(&task, now);
+                        object_run(now, &stepped);
+                }
+                check("the refusing-driver task is driving at rate",
+                      plant.command == (1LL << 32) &&
+                      plant.last_attempt == (1LL << 32));
+                plant.state.position[0] = 1073741824LL;   /* 恰在目标上 */
+                plant.refuse = true;
+                now += 5000000ULL;
+                object_run(now, &stepped);   /* 目标位置进物件；旧命令派发被拒 */
+                kernel_task_step(&task, now);   /* 到位 → 停止请求 + 零命令进物件 */
+                check("a refused zero still latches the stop request",
+                      kernel_task_stop_requested(&task) &&
+                      !kernel_task_stop_confirmed(&task) &&
+                      kernel_task_active(&task));
+                now += 5000000ULL;
+                object_run(now, &stepped);   /* 零命令派发被拒：旧命令留在驱动器 */
+                check("the driver refusal leaves the old command in place",
+                      plant.last_attempt == 0 &&
+                      plant.command != 0 &&
+                      object_device_status(w, &ds) &&
+                      ds.dispatch == OBJECT_DISPATCH_FAILED);
+
+                /* 未确认期间：每个周期重试零；不 done、不释放轴 */
+                for (i = 0; i < 6; i++) {
+                        now += 5000000ULL;
+                        kernel_task_step(&task, now);
+                        object_run(now, &stepped);
+                }
+                check("the zero command is retried every period",
+                      plant.last_attempt == 0 &&
+                      object_device_status(w, &ds) &&
+                      ds.dispatch == OBJECT_DISPATCH_FAILED);
+                check("an unconfirmed stop never reports done",
+                      !kernel_task_done(&task) &&
+                      !kernel_task_stop_confirmed(&task) &&
+                      kernel_task_stop_unconfirmed(&task) &&
+                      kernel_task_active(&task) &&
+                      task.rejected_cmds == 0);
+
+                /* 驱动恢复：零命令被接受 → 零速采样 → 确认 → 完成 */
+                plant.refuse = false;
+                now += 5000000ULL;
+                kernel_task_step(&task, now);
+                object_run(now, &stepped);
+                kernel_task_step(&task, now);
+                check("a recovered driver confirms the stop",
+                      kernel_task_done(&task) &&
+                      kernel_task_stop_confirmed(&task) &&
+                      !kernel_task_stop_unconfirmed(&task) &&
+                      !kernel_task_active(&task) &&
+                      task.rejected_cmds == 0);
+
+                object_unplug(w);
+        }
+
         /* ---- R3. 位置任务自治：大脑提交一次目标，执行层自己驱动到达 ---- */
         {
                 wire_t w = object_plug(99, 5000000ULL);   /* 5 ms 周期 */
@@ -1485,6 +1675,12 @@ unsigned kernel_verify(void)
                               KERNEL_TASK_FAULT_STALL);
                         check("a stall abort issues a stop request",
                               kernel_task_stop_requested(&task));
+                        /* 真机前整改：停止确认前，轴仍被占用 —— 新任务被拒。 */
+                        check("a replacement before the stall stop is confirmed is refused",
+                              !kernel_task_start(&task, w, period,
+                                                 1LL << 32, tol, rate) &&
+                              kernel_task_fault(&task) ==
+                                      KERNEL_TASK_FAULT_STALL);
                         now += period;
                         object_run(now, &stepped);
                         kernel_task_step(&task, now);

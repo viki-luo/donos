@@ -31,7 +31,9 @@ The checksum is the low 16 bits of the byte-wise sum over header and payload. On
 
 ### Busy and replacement semantics
 
-While an active task exists (accepted, not finished, not cancelled, fault-free), a task request carrying a **new** `request_id` is refused (`BL_REJ_BUSY`) and the active task stays intact; replacement requires CANCEL first, or waiting for completion. A retry of the same `request_id` is always ACKed (deduplication takes precedence over the busy check) and never restarts the task. `request_id` uniqueness is the brain's per-session duty; after a DONos restart `last_request` resets to zero and no task survives the reboot (a reconnect is a new session).
+A task **holds the axis** from acceptance until its stop is confirmed: completion (done), or cancel/fault with the stop confirmed. While the axis is held, a task request carrying a **new** `request_id` is refused (`BL_REJ_BUSY`) and the holding task stays intact; replacement requires CANCEL **and the stop confirmation** (device mode: the driver accepted the zero command and the encoder sampled zero speed). Accepting a new task before rest is proven means re-energising an axis whose rest is unproven.
+
+A retry of the same `request_id` is always ACKed (deduplication takes precedence over the busy check) and never restarts the task. `request_id` uniqueness is the brain's per-session duty; after a DONos restart `last_request` resets to zero and no task survives the reboot (a reconnect is a new session). A permanently unconfirmed stop — for example with the device offline — keeps holding the axis until reboot; that is the honest safety posture.
 
 ### Receipts
 

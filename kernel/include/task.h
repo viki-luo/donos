@@ -95,7 +95,10 @@ bool kernel_task_stop_confirmed(const kernel_task_t *t);
 bool kernel_task_stop_unconfirmed(const kernel_task_t *t);
 
 /* 评审 P2-3：显式取消与活动判定。取消发出停止请求、置 cancelled；
- * 取消的任务绝不报告 done。active = 已受理、未完成、未取消、无故障。 */
+ * 取消的任务绝不报告 done。真机前整改：active = 轴仍被本任务占用 ——
+ * 任务持有轴直到停止被确认（done、或取消/故障且停止已确认）。
+ * 未确认停止时新任务一律拒绝（kernel_task_start 与 brainlink 的
+ * BUSY 同一语义）；设备离线导致的永久未确认会持续占用该轴。 */
 bool kernel_task_cancel(kernel_task_t *t, u64 now_ns);
 bool kernel_task_active(const kernel_task_t *t);
 bool kernel_task_cancelled(const kernel_task_t *t);
