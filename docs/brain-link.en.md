@@ -15,6 +15,8 @@ The acceptance driver has two transports with identical protocol assertions:
 - QEMU (default): spawns QEMU and drives it over a TCP serial backend;
 - `--serial-port COM5` (or `/dev/ttyUSB0`, with `--baud 115200`): talks to DONos on the bench over the physical UART — scenarios B-02 and beyond in the bench plan (hardware-bench.md) use this path.
 
+**Real-UART path status (stated honestly)**: the code is implemented and the QEMU path regression is green; the physical-serial timing, reset and reconnect flows are **unverified** — today's `wait_live` depends on the boot banner `--- live:`, so a board that is already running needs a reset first (or a reset/reconnect flow added to the tool).
+
 Host time is only used for the script's own waits and timeouts; it never participates in any kernel-side deadline.
 
 ## 2. Frames

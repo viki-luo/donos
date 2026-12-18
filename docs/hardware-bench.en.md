@@ -12,6 +12,8 @@ On a real controller board + motor + driver + encoder, validate the core promise
 
 Boundary: this plan excludes electrical safety certification, certified e-stop hardware design, and power-loss holding (brake) selection; those are follow-on designs that need the bench data as input.
 
+**Current completion status (2026-12-18)**: the QEMU-side evidence chain (kernel, preemption, scheduling, task semantics, release-image acceptance) is complete and gated by CI; the hardware side has **not started** — the board fact sheet is not closed (step-2 decisions pending), D1 board support is not finished, and the acceptance tool's physical-serial path is unverified. Anything marked "done" in later sections refers to the QEMU/software side.
+
 ## 2. Architecture constraints (they decide the board)
 
 Hard dependencies of the current DONos riscv64 port:
@@ -35,7 +37,7 @@ Source: the official Sipeed Wiki page "Lichee RV - Nezha CM" (wiki.sipeed.com/ha
 | Correct SKU | **Lichee RV (Nezha CM core module)**, with a Dock or 86 Panel carrier | the first version of this document wrongly named "LicheePi Zero (D1s)" — a different product line; corrected |
 | SoC | Allwinner D1, XuanTie C906, 1 GHz | RV64 ✓, MMU/Sv39 ✓ |
 | Memory | 512 MB DDR3 on the core module | far beyond the kernel's needs |
-| Boot media | TF-card slot (officially tested to 1 TB), FEL button for download mode | BootROM → OpenSBI (T-Head D1 branch) on the TF card → boot.S |
+| Boot media | TF-card slot (officially tested to 1 TB), FEL button for download mode | unified boot chain: BootROM → BOOT0 → mainline OpenSBI (generic) → boot.S |
 | USB | Type-C OTG (USB0) + USB Host | power plus optional debugging |
 | System images | Tina Linux / Debian / YoC RTOS | the official BSP contains an OpenSBI build |
 | Flashing flow | PhoenixCard (Windows) + TF card in "boot card" mode; the boot log shows `BOOT0 is starting` (BootROM → BOOT0 → …) | official [flash.html](https://wiki.sipeed.com/hardware/zh/lichee/RV/flash.html) |
@@ -52,22 +54,22 @@ Source: the official Sipeed Wiki page "Lichee RV - Nezha CM" (wiki.sipeed.com/ha
 
 ## 3. Procurement list (budget 100 RMB for board/driver/encoder)
 
-| Item | Recommendation | Role | Ref. price |
+Unit prices below are typical ranges **for magnitude estimation only**; actual purchasing follows the quote at order time. This document makes no total-price promise.
+
+| Item | Recommendation | Role | Unit-price magnitude |
 |---|---|---|---|
-| Board | Sipeed **Lichee RV** (Nezha CM core module, Allwinner D1 / C906, 512 MB DDR3; preferably with the Dock carrier) | runs the DONos riscv64 release image | confirm with local sellers (the first version of this document wrongly named "LicheePi Zero"; corrected per the official Wiki) |
+| Board | Sipeed **Lichee RV** (Nezha CM core module, Allwinner D1 / C906, 512 MB DDR3; preferably with the Dock carrier) | runs the DONos riscv64 release image | quote pending (the first version wrongly named "LicheePi Zero"; corrected per the official Wiki) |
 | USB-UART | CH340/CP2102 dongle | brain link (brain_link over a PC serial port) | ~3–8 RMB |
 | Driver (brushed DC) | TB6612FNG module | PWM + direction, dual channel | ~5–8 RMB |
 | Driver (stepper) | ULN2003 (28BYJ-48) or A4988 | pulse/half-step drive | ~3–10 RMB |
 | Encoder | AS5600 magnetic encoder (I²C) | position feedback (magnet ring on shaft) | ~10–15 RMB |
-| Misc | jumper wires/headers/breadboard | wiring | ~5 RMB |
+| Misc | jumper wires/headers/breadboard, magnet & mount, current-limited supply | wiring and safety | ~5–15 RMB |
 
-Budget reading:
+Budget principles (no totals):
 
-- If the motor **already has** a hall/optical encoder: drop the AS5600, total ~107–122 RMB, close to budget;
-- With an external AS5600: ~120–135 RMB, 20–35 over;
-- Ways back inside budget: sale/bare-board pricing, or defer the encoder to a second order. **Do not** switch to an MMU-less chip just to fit the budget — that silently discards the accepted isolation and protection semantics.
-
-(Prices are typical ranges; confirm with local sellers before ordering. This document does not bind to any shop.)
+- the controller module alone may already approach or exceed the 100 RMB budget — **whether to buy depends on the actual quote and on the route decision (step 2)**;
+- if the motor **already has** a hall/optical encoder, drop the AS5600;
+- **do not** switch to an MMU-less chip just to fit the budget — that silently discards the accepted isolation and protection semantics.
 
 Motor type is the **only open item** for driver selection: brushed DC → TB6612FNG; stepper → one of the two above; BLDC (ESC + protocol) is out of scope for this phase. Confirm the motor type before ordering.
 
@@ -75,16 +77,18 @@ Motor type is the **only open item** for driver selection: brushed DC → TB6612
 
 The release image runs on QEMU virt; real silicon needs a board layer — semantic code stays untouched:
 
-| Task | Content | Size |
+| Task | Content | Status |
 |---|---|---|
-| New `arch/riscv64/board/` layer | UART base/clock, CLINT or SBI timer, GPIO/PWM pin map | small (mostly constants plus a little init) |
-| Boot path | D1s BootROM → OpenSBI (T-Head D1 branch) in SPI flash → `boot.S`; flashing flow | medium (first flash-and-boot debugging dominates) |
-| `console.c` | UART base becomes a board macro; add baud/divisor init | small |
-| `trap.c` timer | keep SBI TIME (same path as QEMU) if possible; fall back to direct CLINT if not | small |
-| PWM/driver interface | `motion_device_ops_t.set_velocity`: duty-cycle to speed; AS5600 `sample_at`: angle to position | medium (unit conversion stays in the device layer per decision 35) |
-| I²C (AS5600) | bit-bang or hardware I²C driver | medium |
+| Board parameterization (C1) | `BOARD ?= qemu_virt` (default, every address identical, both-arch regression green); `board/d1/board.h` is an **experimental stub**: it only proves the addresses can be swapped and compiled — unverified against the manual, never run, **not counted toward bench completion** | parameterization done; d1 values pending the manual |
+| Acceptance tool (D) | brain_link.py real-UART transport implemented, QEMU path regression green; **physical serial timing, reset and reconnect flows unverified** (today's `wait_live` depends on the boot banner; a board that is already running needs a reset/reconnect flow — tooling to be added) | code ready; unverified on hardware |
+| Boot path | BootROM → BOOT0 (TF card) → OpenSBI (mainline, `PLATFORM=generic`) → `boot.S`; flashing with PhoenixCard | pending hardware |
+| Clock/timer | `ARCH_TIME_HZ` (fixed at QEMU's 10 MHz today) and the tick width must be parameterized per the D1 manual | not started |
+| `console.c` | UART base already board-parameterized (`BOARD_UART_BASE`); init (baud/divisor) and the D1 register model to be implemented | partially done |
+| PWM/driver interface | `motion_device_ops_t.set_velocity`: duty-cycle to speed; AS5600 `sample_at`: angle to position | not started |
+| I²C (AS5600) | bit-bang or hardware I²C driver | not started |
+| Power-on safety | PWM/direction/driver-enable held safe across reset, reboot and serial loss | not started |
 
-Semantic code (base/, kernel/task.c, kernel/brainlink.c) takes **zero changes** — that is the point of the layering: the device becomes real, the mechanism does not move.
+**Accurate wording for "semantic code takes zero changes"**: `base/` stays untouched; `kernel/task.c` and `kernel/brainlink.c` were finalized and accepted in the pre-bench safety overhaul (persistent stop re-issue, axis held until the stop is confirmed) — later porting touches only the board layer and the device layer, never the semantics again.
 
 ## 5. Bench acceptance steps (the hardware counterparts of the QEMU evidence)
 
@@ -94,7 +98,7 @@ Semantic code (base/, kernel/task.c, kernel/brainlink.c) takes **zero changes** 
 | B-02 | Brain accepts | brain_link.py accepts a target over the real serial link (ACCEPT) |
 | B-03 | Autonomy after disconnect | with the brain gone, the motor reaches the target and stops on its own |
 | B-04 | Stop confirmation | done is reported only on fresh post-request zero-speed encoder feedback |
-| B-05 | Stall | hold the motor shaft by hand; stall protection aborts and logs |
+| B-05 | Stall | a fixture applies a controlled load (current-limited supply + independent power cut); protection aborts within its deadline and holds the zero command |
 | B-06 | Feedback loss | pull the magnet ring/cut the encoder line; task aborts without faking "stopped" |
 | B-07 | Travel limit | measured position beyond the soft limit aborts locally |
 | B-08 | Retry | reconnect after disconnect and re-send the same request; no repeat motion |
