@@ -19,6 +19,8 @@ The acceptance driver has two transports with identical protocol assertions:
 
 Host time is only used for the script's own waits and timeouts; it never participates in any kernel-side deadline.
 
+**Status of the host-side cancel check (stated honestly)**: three attempts to verify CANCEL deterministically on the host side failed CI three times with three signatures; the root cause is that under icount the guest outruns the host by enough that the two-frame sequence has no reliable window - the phase was withdrawn per the recorded discipline, and the deterministic cancel coverage stays in the kernel selftest (kernel_verify.c). If a hardware route restarts, physical serial has different time constants and this can be re-evaluated.
+
 ## 2. Frames
 
 All integer fields are little-endian. Requests and receipts share this layout:
