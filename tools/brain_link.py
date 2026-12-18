@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""External-brain acceptance driver for DONos QEMU serial link.
+"""External-brain acceptance driver for DONos serial links.
 
-Starts QEMU with a TCP serial backend, submits one position task, closes the
-connection, reconnects only to query completion, then checks duplicate and
+Two transports, identical protocol assertions:
+
+- QEMU (default): starts QEMU with a TCP serial backend;
+- --serial-port COM5 (or /dev/ttyUSB0): talks to a real board over a
+  physical UART for the bench plan (docs/hardware-bench.md, B-02+).
+
+Either way the driver submits one position task, closes the connection,
+reconnects only to query completion, then checks duplicate and
 partial-frame behaviour. Python standard library only.
 """
 import argparse
 import os
+import queue
 import re
 import select
 import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +72,8 @@ def parse_receipt(line):
 
 
 class Session:
+    """QEMU transport: a TCP serial server served by a spawned QEMU."""
+
     def __init__(self, host, port, log):
         self.host = host
         self.port = port
@@ -144,6 +154,128 @@ class Session:
         raise TimeoutError(f"no receipt 0x{wanted:02x}")
 
 
+class SerialSession:
+    """Real-UART transport for the bench (docs/hardware-bench.md B-02+).
+
+    Baud rate is configured through the OS tooling (`mode` on Windows,
+    `stty` on POSIX) so the script stays standard-library only. A reader
+    thread pushes bytes into a queue so `lines()` can poll with a timeout
+    exactly like the TCP transport. close() during a blocked read leaks the
+    daemon thread (acceptable for an acceptance tool; the process exits
+    with it).
+    """
+
+    def __init__(self, port, baud, log):
+        self.port = port
+        self.baud = baud
+        self.log = log
+        self.fd = None
+        self.buffer = b""
+        self.q = None
+        self.stop = None
+        self.reader = None
+
+    def _device_name(self):
+        # Windows open() needs \\\\.\\COM10 and above.
+        if os.name == "nt" and re.fullmatch(r"COM\d+", self.port):
+            n = int(self.port[3:])
+            if n >= 10:
+                return "\\\\.\\" + self.port
+        return self.port
+
+    def connect(self, timeout=10):
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mode", self.port + ":",
+                            f"BAUD={self.baud}", "PARITY=N", "DATA=8",
+                            "STOP=1", "to=off", "xon=off"],
+                           capture_output=True, timeout=timeout)
+        else:
+            subprocess.run(["stty", "-F", self.port, str(self.baud),
+                            "cs8", "-cstopb", "-parenb", "raw", "-echo"],
+                           capture_output=True, timeout=timeout)
+        self.fd = open(self._device_name(), "r+b", buffering=0)
+        self.buffer = b""
+        self.stop = threading.Event()
+        self.q = queue.Queue()
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+
+    def _read_loop(self):
+        while not self.stop.is_set():
+            try:
+                chunk = self.fd.read(64)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self.q.put(chunk)
+
+    def close(self):
+        self.stop.set()
+        if self.fd is not None:
+            try:
+                self.fd.close()
+            except OSError:
+                pass
+            self.fd = None
+        self.buffer = b""
+
+    def send(self, data):
+        self.fd.write(data)
+        self.fd.flush()
+
+    def lines(self, timeout=0.25):
+        if self.fd is None:
+            return []
+        try:
+            chunk = self.q.get(timeout=timeout)
+        except queue.Empty:
+            return []
+        self.log.write(chunk)
+        self.log.flush()
+        self.buffer += chunk
+        while True:
+            try:
+                more = self.q.get_nowait()
+            except queue.Empty:
+                break
+            self.log.write(more)
+            self.buffer += more
+        out = []
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            out.append(line)
+        return out
+
+    def wait_live(self, timeout):
+        deadline = time.monotonic() + timeout
+        pending = b""
+        while time.monotonic() < deadline:
+            for line in self.lines(min(0.5, deadline - time.monotonic())):
+                pending += line + b"\n"
+                if b"--- live:" in pending:
+                    return
+        raise TimeoutError("DONos did not reach the live loop")
+
+    def receipt(self, wanted, timeout=15, allow_reject=False):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for line in self.lines(min(0.5, deadline - time.monotonic())):
+                parsed = parse_receipt(line)
+                if parsed is None:
+                    continue
+                kind, seq, payload = parsed
+                if kind == RSP_REJECT:
+                    if wanted == RSP_REJECT:
+                        return seq, payload
+                    if allow_reject:
+                        continue
+                    raise RuntimeError(f"DONos rejected frame: {payload.hex()}")
+                if kind == wanted:
+                    return seq, payload
+        raise TimeoutError(f"no receipt 0x{wanted:02x}")
+
+
 def qemu_command(args):
     qemu = args.qemu
     if qemu is None:
@@ -170,6 +302,10 @@ def main():
     parser.add_argument("--kernel", type=Path)
     parser.add_argument("--qemu")
     parser.add_argument("--port", type=int, default=45454)
+    parser.add_argument("--serial-port",
+                        help="real UART device (COM5, /dev/ttyUSB0); "
+                             "skips QEMU and uses the physical serial link")
+    parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--request", type=int, default=7)
     parser.add_argument("--target-mm", type=int, default=1000)
     parser.add_argument("--tolerance-mm", type=int, default=10)
@@ -189,10 +325,13 @@ def main():
     session = None
     try:
         with args.log.open("wb", buffering=0) as log:
-            proc = subprocess.Popen(qemu_command(args),
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
-            session = Session("127.0.0.1", args.port, log)
+            if args.serial_port:
+                session = SerialSession(args.serial_port, args.baud, log)
+            else:
+                proc = subprocess.Popen(qemu_command(args),
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL)
+                session = Session("127.0.0.1", args.port, log)
             session.connect(timeout=15)
             session.wait_live(args.startup_timeout)
 

@@ -26,11 +26,34 @@
 
 **结论：主控板必须是带 MMU（Sv39）的 RV64 芯片。** K210（RV64IMAC，无 MMU）虽便宜且指令集匹配，但跑不了现有用户态隔离模型——选它等于新开一个"无页表移植"，丢掉 C-02 的核心保证，不作为首验目标。
 
+### 已核实事实（官方来源）
+
+来源：Sipeed 官方 Wiki「Lichee RV - Nezha CM」页（wiki.sipeed.com/hardware/zh/lichee/RV/RV.html，2026-12-17 版本）。
+
+| 事实 | 内容 | 对 DONos 的意义 |
+|---|---|---|
+| 正确 SKU | **Lichee RV（Nezha CM 核心模组）**，可配 Dock 或 86 Panel 底板 | 首版文档误写为 "LicheePi Zero（D1s）"——那是另一条产品线，已修正 |
+| SoC | 全志 D1，玄铁 C906，1 GHz | RV64 ✓，MMU/Sv39 ✓ |
+| 内存 | 核心板 512 MB DDR3 | 远大于内核需求 |
+| 启动介质 | TF 卡槽（官方已验证至 1 TB），FEL 按键进入下载模式 | BootROM → TF 卡上的 OpenSBI（T-Head D1 分支）→ boot.S |
+| USB | Type-C OTG（USB0）+ USB Host | 供电 + 可选调试 |
+| 系统镜像 | Tina Linux / Debian / YoC RTOS | 官方 BSP 含 OpenSBI 构建 |
+
+### 待核实（采购前必须补齐，未核实不得写"已支持"）
+
+| 项 | 为什么重要 |
+|---|---|
+| DRAM 基址与 OpenSBI 跳转地址 | QEMU virt 的 DRAM 从 0x80000000 起，D1 从 **0x40000000** 起——`linker.ld`、`mmu.c`、`user.c` 里写死的 0x80000000 必须板级化 |
+| OpenSBI D1 分支的具体构建与 fw_dynamic 跳转约定 | boot.S 假设 OpenSBI 进 S 态（a0=hartid, a1=dtb），需按 T-Head OpenSBI 实际版本核对 |
+| UART 基址/时钟/引脚复用 | 现写 0x10000000（QEMU virt）；sunxi UART 在 0x02500000 一带，需按手册与引脚复用表核实 |
+| GPIO/PWM/I²C 引脚复用表 | AS5600（I²C）与 PWM 输出的具体引脚 |
+| 烧录流程 | flash.html 页面的 TF 卡烧录步骤与工具 |
+
 ## 3. 采购清单（预算 100 元内：主控板/驱动器/编码器）
 
 | 项 | 推荐 | 作用 | 参考价 |
 |---|---|---|---|
-| 主控板 | Sipeed LicheePi Zero（D1s，C906 RV64 + Sv39，16 MiB SiP DDR） | 运行 DONos riscv64 发布镜像 | 约 99 元（含 WiFi 版；散板/二手更低） |
+| 主控板 | Sipeed **Lichee RV**（Nezha CM 核心模组，全志 D1 / C906，512 MB DDR3；建议配 Dock 底板） | 运行 DONos riscv64 发布镜像 | 以本地货源为准（首版文档误写为 "LicheePi Zero"，已按官方 Wiki 修正） |
 | USB 转串口 | CH340/CP2102 小板 | 大脑链路（brain_link 经 PC 串口） | 约 3–8 元 |
 | 驱动器（有刷直流） | TB6612FNG 模块 | PWM + 方向，双通道 | 约 5–8 元 |
 | 驱动器（步进） | ULN2003（28BYJ-48）或 A4988 | 脉冲/半步驱动 | 约 3–10 元 |

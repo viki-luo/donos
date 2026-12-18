@@ -8,6 +8,15 @@ The brain is an independent host program outside QEMU. DONos owns accepted tasks
 
 The task engine and the link are **product mechanisms**: they are built into the `SELFTEST=0` release firmware and run in its main loop (`make check-brainlink-release` runs this file's whole acceptance against the release images). Current scope: one kernel-owned demo axis and one active task. Capability selection, multiple axes and endpoint IPC belong to later C-04/IPC work.
 
+### Transports (QEMU and the real UART)
+
+The acceptance driver has two transports with identical protocol assertions:
+
+- QEMU (default): spawns QEMU and drives it over a TCP serial backend;
+- `--serial-port COM5` (or `/dev/ttyUSB0`, with `--baud 115200`): talks to DONos on the bench over the physical UART — scenarios B-02 and beyond in the bench plan (hardware-bench.md) use this path.
+
+Host time is only used for the script's own waits and timeouts; it never participates in any kernel-side deadline.
+
 ## 2. Frames
 
 All integer fields are little-endian. Requests and receipts share this layout:

@@ -26,11 +26,34 @@ Hard dependencies of the current DONos riscv64 port:
 
 **Conclusion: the board must be an RV64 chip with an MMU (Sv39).** K210 (RV64IMAC, no MMU) is cheap and matches the ISA, but cannot run the existing user-isolation model — choosing it means starting a "no-page-table port" that silently drops the C-02 core guarantee. Not the first bench target.
 
+### Verified facts (official source)
+
+Source: the official Sipeed Wiki page "Lichee RV - Nezha CM" (wiki.sipeed.com/hardware/zh/lichee/RV/RV.html, version 2026-12-17).
+
+| Fact | Content | Meaning for DONos |
+|---|---|---|
+| Correct SKU | **Lichee RV (Nezha CM core module)**, with a Dock or 86 Panel carrier | the first version of this document wrongly named "LicheePi Zero (D1s)" — a different product line; corrected |
+| SoC | Allwinner D1, XuanTie C906, 1 GHz | RV64 ✓, MMU/Sv39 ✓ |
+| Memory | 512 MB DDR3 on the core module | far beyond the kernel's needs |
+| Boot media | TF-card slot (officially tested to 1 TB), FEL button for download mode | BootROM → OpenSBI (T-Head D1 branch) on the TF card → boot.S |
+| USB | Type-C OTG (USB0) + USB Host | power plus optional debugging |
+| System images | Tina Linux / Debian / YoC RTOS | the official BSP contains an OpenSBI build |
+
+### Still unverified (must be closed before ordering; never write "supported" for an unverified item)
+
+| Item | Why it matters |
+|---|---|
+| DRAM base and OpenSBI jump address | QEMU virt's DRAM starts at 0x80000000; the D1 starts at **0x40000000** — the 0x80000000 values hard-coded in `linker.ld`, `mmu.c` and `user.c` must become board parameters |
+| The exact OpenSBI D1-branch build and its fw_dynamic jump convention | boot.S assumes OpenSBI enters S-mode (a0=hartid, a1=dtb); verify against the actual T-Head OpenSBI version |
+| UART base/clock/pin mux | currently 0x10000000 (QEMU virt); sunxi UARTs live around 0x02500000 — verify against the manual and the pin-mux table |
+| GPIO/PWM/I²C pin-mux table | concrete pins for the AS5600 (I²C) and the PWM output |
+| Flashing flow | the TF-card flashing steps and tools from the flash.html page |
+
 ## 3. Procurement list (budget 100 RMB for board/driver/encoder)
 
 | Item | Recommendation | Role | Ref. price |
 |---|---|---|---|
-| Board | Sipeed LicheePi Zero (D1s, C906 RV64 + Sv39, 16 MiB SiP DDR) | runs the DONos riscv64 release image | ~99 RMB (WiFi variant; bare/second-hand lower) |
+| Board | Sipeed **Lichee RV** (Nezha CM core module, Allwinner D1 / C906, 512 MB DDR3; preferably with the Dock carrier) | runs the DONos riscv64 release image | confirm with local sellers (the first version of this document wrongly named "LicheePi Zero"; corrected per the official Wiki) |
 | USB-UART | CH340/CP2102 dongle | brain link (brain_link over a PC serial port) | ~3–8 RMB |
 | Driver (brushed DC) | TB6612FNG module | PWM + direction, dual channel | ~5–8 RMB |
 | Driver (stepper) | ULN2003 (28BYJ-48) or A4988 | pulse/half-step drive | ~3–10 RMB |
