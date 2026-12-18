@@ -28,9 +28,9 @@
 
 #define SATP_SV39 8ULL
 
-#define MMIO_UART_BASE  0x10000000ULL
-#define MMIO_PCIE_BASE  0x30000000ULL
-#define KERNEL_BASE     0x80000000ULL
+#define MMIO_UART_BASE  ((u64)BOARD_UART_BASE)
+#define MMIO_PCIE_BASE  ((u64)BOARD_PCI_ECAM_BASE)
+#define KERNEL_BASE     ((u64)BOARD_DRAM_BASE)
 
 #define POOL_SLOTS 3
 /*
@@ -192,8 +192,10 @@ bool arch_user_ctx_setup(kernel_context_t *c)
          */
         mid[(MMIO_UART_BASE >> 21) & 0x1FFu] =
                 megapage(MMIO_UART_BASE, PTE_R | PTE_W);
+#if BOARD_HAS_PCI
         mid[(MMIO_PCIE_BASE >> 21) & 0x1FFu] =
                 megapage(MMIO_PCIE_BASE, PTE_R | PTE_W);
+#endif
         mid[(KERNEL_USER_CODE_VA >> 21) & 0x1FFu] = branch(paddr(leafpt));
 
         /* 用户代码 U+RX / 用户栈 U+RW。 */

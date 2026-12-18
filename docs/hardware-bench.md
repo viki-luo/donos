@@ -77,10 +77,10 @@
 
 | 工作 | 内容 | 复杂度 |
 |---|---|---|
-| `arch/riscv64/board/` 新层 | UART 基址/时钟、CLINT 或 SBI 定时器、GPIO/PWM 引脚定义 | 小（多为常量与少量初始化） |
-| 启动路径 | D1s BootROM → SPI flash 中的 OpenSBI（T-Head D1 分支）→ `boot.S`；烧录流程 | 中（首次烧录与启动调试是主要时间成本） |
-| `console.c` | UART 基址改为板级宏，初始化补波特率/分频 | 小 |
-| `trap.c` 定时器 | 优先继续走 SBI TIME（与 QEMU 同路径）；不可用则改 CLINT 直读 | 小 |
+| ~~`arch/riscv64/board/` 新层~~ **已完成（参数化）** | `BOARD ?= qemu_virt`（默认，全部地址与现值一致）；`board/d1/board.h` 存根已就位（数值待手册核实，只证明可编译） | ~~中~~ 剩余：按手册核实 d1 数值 |
+| 启动路径 | BootROM → BOOT0（TF 卡）→ OpenSBI（mainline，`PLATFORM=generic`）→ `boot.S`；烧录用 PhoenixCard | 中（首次烧录与启动调试是主要时间成本） |
+| `console.c` | ~~UART 基址板级化~~ 已完成（`BOARD_UART_BASE`）；补初始化（波特率/分频） | 小 |
+| `mmu.c`/`user.c` | ~~DRAM/ECAM 基址板级化~~ 已完成（`BOARD_DRAM_BASE`/`BOARD_HAS_PCI`，无 PCI 板卡编译期剔除） | 已完成 |
 | PWM/驱动接口 | `motion_device_ops_t` 的 `set_velocity`：占空比映射速度；AS5600 的 `sample_at`：角度→位置换算 | 中（单位换算只在设备层，遵守决定 35） |
 | I²C（AS5600） | 最小位带或硬件 I²C 驱动 | 中 |
 

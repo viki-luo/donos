@@ -1,16 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * linker.ld — riscv64（QEMU virt + OpenSBI）
+ * linker.ld.in — riscv64 链接脚本模板（QEMU virt + OpenSBI 约定）
  *
- * OpenSBI 的 fw_dynamic 在 S 态跳到 0x80200000，a0 = hartid，a1 = 设备树地址。
+ * 这是模板：构建时经 C 预处理器（board/$(BOARD) 在 -I 路径上）生成
+ * $(BUILD)/linker.ld。装载地址来自 board.h 的 BOARD_KERNEL_LOAD ——
+ * qemu_virt 是 0x80200000（OpenSBI fw_dynamic 在 S 态跳到这里，
+ * a0 = hartid，a1 = 设备树地址）；换板只换 board.h 的数值。
+ *
  * 栈放在 .bss 之后，与 x86_64 同一条规则：清 .bss 不会碰到栈。
  */
+#include "board.h"
+
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 SECTIONS
 {
-        . = 0x80200000;
+        . = BOARD_KERNEL_LOAD;
 
         .text : ALIGN(4K) {
                 __text_start = .;

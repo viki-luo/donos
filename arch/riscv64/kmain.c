@@ -62,8 +62,12 @@ void kernel_main(u64 hartid, u64 dtb)
         base_init();
         object_init();
 
-        /* 总线发现：与 x86_64 共用 drivers/pci.c，配置空间走 ECAM */
+	/* 总线发现：与 x86_64 共用 drivers/pci.c，配置空间走 ECAM。
+	 * 无 PCI 的板卡（如 D1）编译期剔除——扫不存在的 ECAM 只会
+	 * 读到全 1 并登记幽灵物件。 */
+#if BOARD_HAS_PCI
         pci_discover();
+#endif
 
         /* MMU 故障注入发生在定时器启动前，先安装陷阱向量但不打开中断。 */
         arch_trap_init();

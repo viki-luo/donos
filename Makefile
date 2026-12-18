@@ -17,6 +17,10 @@ ARCH      ?= x86_64
 # SELFTEST=1：把自检与基准编进镜像（用于验证）；默认 0 构建发布镜像。
 # 两者输出到不同目录，互不覆盖，因此 make check 与发布构建可以先后共存。
 SELFTEST  ?= 0
+# BOARD：riscv64 的板级配置（arch/riscv64/board/<name>/board.h）。
+# 默认 qemu_virt —— 全部门禁验证过的配置；换板只换 board.h 的数值。
+# 地址清单与未核实项见 docs/hardware-bench.md「待核实」。
+BOARD     ?= qemu_virt
 BUILD     ?= build/$(ARCH)$(if $(filter 1,$(SELFTEST)),/selftest,)
 OUT       := donos.bin
 
@@ -55,12 +59,15 @@ ARCH_CFLAGS := -mcmodel=medium -mno-red-zone -mno-sse -mno-sse2 -mno-mmx \
                -mgeneral-regs-only
 QEMU        := qemu-system-x86_64
 QEMUFLAGS   := -m 256M -serial stdio -display none -no-reboot -no-shutdown
+LDSCRIPT    := arch/$(ARCH)/linker.ld
 else ifeq ($(ARCH),riscv64)
 # rv64imac：无浮点扩展，基座本就不碰浮点
 ARCH_CFLAGS := -march=rv64imac -mabi=lp64 -mcmodel=medany -mno-relax
 QEMU        := qemu-system-riscv64
 QEMUFLAGS   := -machine virt -bios default -m 256M -serial stdio \
                -display none -no-reboot
+# 链接脚本由模板经预处理器生成（板级装载地址），见 linker.ld.in。
+LDSCRIPT    := $(BUILD)/linker.ld
 else
 $(error 不支持的 ARCH=$(ARCH)，可选 x86_64 / riscv64)
 endif
@@ -92,7 +99,7 @@ CFLAGS    := --target=$(TARGET_TRIPLE) \
 # 无论驱动怎么处理，链接器一定看得到。
 LDFLAGS   := --target=$(TARGET_TRIPLE) -nostdlib -fuse-ld=lld -no-pie \
              -Wl,--no-pie \
-             -Wl,-T,arch/$(ARCH)/linker.ld -Wl,--no-rosegment \
+             -Wl,-T,$(LDSCRIPT) -Wl,--no-rosegment \
              -Wl,-Map,$(BUILD)/kernel.map
 
 ASFLAGS   := -f elf64 -g -F dwarf
@@ -205,7 +212,7 @@ endif
 # ---------------------------------------------------------------------
 CONFIG_STAMP := $(BUILD)/.build-config
 
-CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN) DRIVERS=$(DRIVERS)
+CONFIG_TEXT := ARCH=$(ARCH) SELFTEST=$(SELFTEST) BRAIN=$(BRAIN) DRIVERS=$(DRIVERS) BOARD=$(BOARD)
 
 # 用具名规则而不是解析期 $(shell)：$(shell) 一旦在别的宿主上失败，
 # 戳文件就不会存在，而所有目标文件都把它列为前置依赖，make 会立刻以
@@ -231,6 +238,9 @@ OBJS := $(ASM_OBJS) $(S_OBJS) $(C_OBJS)
 # 本地增量构建继续用旧对象而通过，CI 干净构建才暴露 -Wswitch。
 # 两处跑的其实不是同一棵树 —— 这正是本文件反复要避免的那类错误。
 DEPFILES := $(patsubst %.o,%.d,$(C_OBJS))
+ifeq ($(ARCH),riscv64)
+CFLAGS   += -Iarch/riscv64/board/$(BOARD)
+endif
 CFLAGS   += -MMD -MP
 -include $(DEPFILES)
 
@@ -254,9 +264,17 @@ $(BUILD)/%.o: %.S $(CONFIG_STAMP) | dirs
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(OUT): $(OBJS) $(CONFIG_STAMP) arch/$(ARCH)/linker.ld
+$(BUILD)/$(OUT): $(OBJS) $(CONFIG_STAMP) $(LDSCRIPT)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 	@echo "=== 构建完成: $@ ==="
+
+# riscv64：链接脚本由模板经预处理器生成（板级 BOARD_KERNEL_LOAD）。
+# board.h 变化会让脚本重生成，进而重链。
+ifeq ($(ARCH),riscv64)
+$(BUILD)/linker.ld: arch/riscv64/linker.ld.in \
+                    arch/riscv64/board/$(BOARD)/board.h $(CONFIG_STAMP) | dirs
+	$(CC) -E -P -x c -Iarch/riscv64/board/$(BOARD) $< -o $@
+endif
 
 run: $(BUILD)/$(OUT)
 	$(QEMU) -kernel $< $(QEMUFLAGS)

@@ -10,7 +10,13 @@
 
 #include "types.h"
 
-/* 控制台（QEMU virt 的 16550 UART，0x10000000） */
+/*
+ * 板级参数（BOARD_*）：构建期由 -Iarch/riscv64/board/$(BOARD) 选择，
+ * 默认 qemu_virt。地址语义见 board/d1/board.h 的注释。
+ */
+#include "board.h"
+
+/* 控制台（16550 兼容 UART，基址 BOARD_UART_BASE） */
 void arch_puts(const char *s);
 void arch_putdec(u64 v);
 void arch_puthex32(u32 v);

@@ -25,8 +25,8 @@
 
 #define PT_ALIGN __attribute__((aligned(4096)))
 
-/* The kernel sits at 0x80200000, so the map starts at 0x80000000 (index 2). */
-#define KERNEL_BASE 0x80000000ULL
+/* 内核映射从板级 DRAM 起点开始（qemu_virt: 0x80000000，index 2）。 */
+#define KERNEL_BASE ((u64)BOARD_DRAM_BASE)
 #define TWO_MIB     0x200000ULL
 
 extern char __text_start[], __text_end[];
@@ -46,8 +46,8 @@ extern char __stack_bottom[], __stack_top[];
  * (pa >> 21) << 10，PPN 被左移不足，UART 被映射到 0x80000，
  * 这是切换后静默的真因。
  */
-#define MMIO_UART_BASE  0x10000000ULL
-#define MMIO_PCIE_BASE  0x30000000ULL
+#define MMIO_UART_BASE  ((u64)BOARD_UART_BASE)
+#define MMIO_PCIE_BASE  ((u64)BOARD_PCI_ECAM_BASE)
 
 static u64 root_pt[512] PT_ALIGN;
 static u64 mid_pt[512] PT_ALIGN;
@@ -130,8 +130,10 @@ int arch_mmu_init(void)
          */
         mid_pt[(MMIO_UART_BASE >> 21) & 0x1FFu] =
                 megapage(MMIO_UART_BASE, PTE_R | PTE_W);
+#if BOARD_HAS_PCI
         mid_pt[(MMIO_PCIE_BASE >> 21) & 0x1FFu] =
                 megapage(MMIO_PCIE_BASE, PTE_R | PTE_W);
+#endif
 
         for (u32 i = 0; i < 1024; i++) {
                 u64 page = KERNEL_BASE + (u64)i * 4096ULL;

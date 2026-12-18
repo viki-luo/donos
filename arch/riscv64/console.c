@@ -7,7 +7,7 @@
  */
 #include "arch.h"
 
-#define UART_BASE 0x10000000UL
+#define UART_BASE BOARD_UART_BASE
 #define UART_THR  0x00
 #define UART_LSR  0x05
 #define LSR_THRE  0x20
