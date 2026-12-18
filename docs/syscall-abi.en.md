@@ -14,7 +14,7 @@
 
 Argument 4 on x86 is RCX, not syscall's R10. User entry stacks align to 16 bytes; x86 user code disables the red zone, and riscv SP remains 16-byte aligned. Kernel stacks are separate from untrusted user stacks. Floating point and vectors are unsupported initially: user compilation must disable them and violations terminate only that context; implementation must prevent register leakage.
 
-On return the kernel checks CS/SS, user addresses and privilege state, preserves ordinary user flags, and prevents elevation through RFLAGS IOPL/NT or sstatus SPP/SUM. Never copy untrusted privilege bits blindly. Exceptions and argument rejection must preserve the specified registers. Runtime QEMU validation comes later.
+On return the kernel checks CS/SS, user addresses and privilege state, preserves ordinary user flags, and prevents elevation through RFLAGS IOPL/NT or sstatus SPP/SUM. Never copy untrusted privilege bits blindly. Exceptions and argument rejection must preserve the specified registers. Verified under the QEMU self-test: after a syscall round trip the user RFLAGS carry zero IOPL/NT/VM residue, and a U-mode read of sstatus is an illegal instruction that terminates the context (no SPP/SUM leak); a CPL3 popfq setting IOPL is silently masked by QEMU rather than raising #GP - that path moves to the real-hardware checklist.
 
 ## 2. Calls
 
@@ -94,3 +94,4 @@ Timeouts are finite relative durations; zero polls, no infinite sentinel. Checke
 E_INVAL=-1, E_NO_WIRE=-2, E_NO_FRAME=-3, E_PERMISSION=-4, E_AGAIN=-5, E_TIMEOUT=-6, E_OVERFLOW=-7, E_DEAD=-8, E_NOSYS=-9, E_LIMIT=-10, E_DEADLINE=-11; see the public macros. Internal motion_status_t needs explicit mapping, not a cast. Errors never imply rest or zero feedback.
 
 `make check-abi` compiles dual-architecture layout/endian/width probes, runs host pure-structure and payload-roundtrip tests, and rejects width/payload/reserved-field mutants. It does not test user addresses, authority, queues, saved registers or privilege isolation; those remain pending runtime acceptance items in the fault matrix.
+

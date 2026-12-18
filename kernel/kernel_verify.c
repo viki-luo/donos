@@ -464,6 +464,33 @@ static const u8 CODE_U_PREEMPT[] = {
 #define PREEMPT_COUNT 27u
 #endif
 
+#if defined(__x86_64__)
+/*
+ * ABI 欠账（syscall-abi §1"待后续 QEMU 测试"）：特权位探针。
+ * 探针 1：sys_time_read 往返后 pushfq 回读，把 IOPL(12-13)/NT(14)/
+ * VM(17) 的残留集合写进栈页（期望 0）。字节由 nasm -f bin 实测。
+ */
+static const u8 CODE_U_FLAGRB[] = {
+        0x31, 0xFF, 0xB8, 0x08, 0x00, 0x00, 0x00, 0xCD,
+        0x80, 0x9C, 0x58, 0x48, 0x25, 0x00, 0x70, 0x02,
+        0x00, 0x48, 0x89, 0x04, 0x25, 0x00, 0x10, 0x40,
+        0x00, 0x31, 0xFF, 0xB8, 0x07, 0x00, 0x00, 0x00,
+        0xCD, 0x80
+};
+#elif defined(__riscv)
+/*
+ * ABI 欠账（syscall-abi §1"待后续 QEMU 测试"）：特权位探针。
+ * sys_time_read 往返后 U 态读 sstatus（S 态 CSR）必须非法指令故障
+ * ——若内核经 sret 泄漏 SPP=1，恢复执行会落在 S 态、此读成功，
+ * 断言即失败。字节由 clang 链接后实测。
+ */
+static const u8 CODE_U_SSTATUS[] = {
+        0x93, 0x08, 0x80, 0x00, 0x73, 0x00, 0x00, 0x00,
+        0xF3, 0x22, 0x00, 0x10, 0x93, 0x08, 0x70, 0x00,
+        0x73, 0x00, 0x00, 0x00
+};
+#endif
+
 static void check(const char *what, bool ok)
 {
         arch_puts("  ");
@@ -1328,6 +1355,53 @@ unsigned kernel_verify(void)
                         check("every register survives timer preemption",
                               regs_ok);
                 }
+
+                /*
+                 * ABI 欠账（syscall-abi §1"待后续 QEMU 测试"）：特权位
+                 * 跨系统调用核查。
+                 */
+#if defined(__x86_64__)
+                {
+                        kernel_ctx_t y = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        void *code = y ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(y)->priv, 0) : 0;
+                        u64 *seen = y ? (u64 *)arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(y)->priv, 1) : 0;
+                        unsigned k;
+                        int st = -256;
+
+                        for (k = 0; code && k < sizeof CODE_U_FLAGRB; k++)
+                                ((u8 *)code)[k] = CODE_U_FLAGRB[k];
+                        kernel_ctx_switch(y);
+                        st = (!kernel_ctx_alive(y) &&
+                              kernel_ctx_exit_status(y, &ustat)) ? ustat : -256;
+                        check("user flags carry no IOPL/NT/VM after a "
+                              "syscall round trip",
+                              st == 0 && seen != 0 && seen[0] == 0);
+                }
+#elif defined(__riscv)
+                {
+                        kernel_ctx_t y = kernel_ctx_create_user(
+                                KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                                ustack_life, sizeof ustack_life);
+                        void *code = y ? arch_user_frame(
+                                (unsigned)kernel_ctx_inspect(y)->priv, 0) : 0;
+                        unsigned k;
+                        int st = -256;
+
+                        for (k = 0; code && k < sizeof CODE_U_SSTATUS; k++)
+                                ((u8 *)code)[k] = CODE_U_SSTATUS[k];
+                        kernel_ctx_switch(y);
+                        st = (!kernel_ctx_alive(y) &&
+                              kernel_ctx_exit_status(y, &ustat)) ? ustat : -256;
+                        check("a user sstatus read after a syscall is "
+                              "an illegal instruction",
+                              st == 130);
+                }
+#endif
+
         }
 #endif
 
