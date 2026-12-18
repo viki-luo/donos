@@ -12,7 +12,7 @@ On a real controller board + motor + driver + encoder, validate the core promise
 
 Boundary: this plan excludes electrical safety certification, certified e-stop hardware design, and power-loss holding (brake) selection; those are follow-on designs that need the bench data as input.
 
-**Current completion status (2026-12-18)**: the QEMU-side evidence chain (kernel, preemption, scheduling, task semantics, release-image acceptance) is complete and gated by CI; the hardware side has **not started** — the board fact sheet is not closed (step-2 decisions pending), D1 board support is not finished, and the acceptance tool's physical-serial path is unverified. Anything marked "done" in later sections refers to the QEMU/software side.
+**Current completion status (2026-12-18)**: the QEMU-side evidence chain (kernel, preemption — including a register-level regression for the timer-preemption path — scheduling, task semantics, release-image acceptance) is complete and gated by CI; the hardware side has **not started**. **Route decision (2026-12-18): the user chose the pure-software route — the hardware procurement list is frozen, and this document is kept as input for a future hardware route**; the procurement list and the unverified list in section 3 will not be updated until a hardware route restarts.
 
 ## 2. Architecture constraints (they decide the board)
 
