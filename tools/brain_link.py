@@ -385,23 +385,22 @@ def main():
                 raise RuntimeError("partial frame changed task state")
             print(f"OK {args.arch}: partial frame was never accepted")
 
-            # Deterministic CANCEL phase, robust to serial byte loss:
-            # QEMU's 16550 FIFO has no flow control, and a burst sent while
-            # the guest sits in WFI can drop bytes (observed once on a fast
-            # CI runner). Each attempt reads the current position, drives
-            # 2 m away from it, sends CANCEL, and verifies STATUS:
-            # cancelled=1, stop_confirmed=1, done=0. A dropped frame or a
-            # lost race (the away task completing before the cancel) is
-            # handled by retrying with a fresh request id and a reversed
-            # direction.
+            # Deterministic CANCEL phase. Two CI-hostile facts shape it:
+            # (a) QEMU's 16550 FIFO has no flow control - a frame sent in a
+            #     burst while the guest sits in WFI can be silently dropped;
+            # (b) under icount the guest runs faster than the host, so any
+            #     host-time deadline can be outlived by the away task.
+            # Therefore: the wait is bounded by the TASK OUTCOME (done vs
+            # cancelled), the CANCEL is re-sent periodically (idempotent),
+            # and a lost race retries with the position from the FINAL
+            # status, aiming 2 m away in the reversed direction.
             cancel_ok = False
             status = None
             direction = -1
             for attempt in range(3):
                 rid = args.request + 1 + attempt
-                if attempt == 0:
-                    session.send(frame(REQ_QUERY, 13))
-                    _, status = session.receipt(RSP_STATUS, timeout=5)
+                session.send(frame(REQ_QUERY, 13))
+                _, status = session.receipt(RSP_STATUS, timeout=5)
                 pos_m = struct.unpack("<i", status[12:16])[0]
                 away_q = (pos_m + 2 * direction) << 32
                 session.send(task_frame(rid, away_q,
@@ -410,37 +409,39 @@ def main():
                 session.receipt(RSP_ACCEPT)
                 session.send(frame(REQ_CANCEL, 12))
                 session.receipt(RSP_ACCEPT)
-                deadline = time.monotonic() + 15
-                latched = False
-                done_seen = False
-                while time.monotonic() < deadline:
+                # Outcome-bounded wait: CANCEL re-sent every 5 polls
+                # (idempotent - re-latches a dropped frame; a no-op once
+                # latched). Only done (lost race) or the cancel latch ends
+                # the wait.
+                polls = 0
+                while True:
+                    polls += 1
                     session.send(frame(REQ_QUERY, 13))
                     _, status = session.receipt(RSP_STATUS, timeout=5)
                     rid_seen = struct.unpack("<I", status[:4])[0]
-                    if rid_seen == args.request:
-                        # the away frame never landed (request id
-                        # unchanged): retry with a fresh id
-                        break
                     if rid_seen != rid:
+                        # stale or a dropped away frame: re-send both
+                        session.send(task_frame(rid, away_q,
+                                                q_milli(args.tolerance_mm),
+                                                q_milli(args.rate_mm_s),
+                                                period_ns))
+                        session.send(frame(REQ_CANCEL, 12))
                         time.sleep(0.1)
                         continue
                     if status[4]:
-                        done_seen = True
-                        break
+                        break                       # lost race
                     if status[11] and status[7]:
-                        latched = True
+                        cancel_ok = True            # latched
                         break
+                    if polls % 5 == 0:
+                        session.send(frame(REQ_CANCEL, 12))
                     time.sleep(0.1)
-                if latched and not status[4]:
-                    cancel_ok = True
+                if cancel_ok and not status[4]:
                     break
-                if done_seen:
-                    raise RuntimeError(
-                        "away task completed before cancel (travel too "
-                        "short) after retries")
-                direction = -direction
+                direction = -direction              # lost race: re-aim
             if not cancel_ok:
-                raise RuntimeError("cancel never latched deterministically")
+                raise RuntimeError(
+                    "cancel never latched (lost race 3x)")
             if status[4]:
                 raise RuntimeError("cancelled task reported done")
             print(f"OK {args.arch}: cancel latched cancelled+confirmed, "
