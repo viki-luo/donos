@@ -42,15 +42,21 @@
 | 系统镜像 | Tina Linux / Debian / YoC RTOS | 官方 BSP 含 OpenSBI 构建 |
 | 烧录流程 | PhoenixCard（Windows）+ TF 卡「启动卡」模式；启动链日志可见 `BOOT0 is starting`（BootROM → BOOT0 → …） | 官方 [flash.html](https://wiki.sipeed.com/hardware/zh/lichee/RV/flash.html) |
 | OpenSBI 构建约定 | mainline OpenSBI 经 **generic 平台**支持 T-HEAD C9xx（含 C906）：`CROSS_COMPILE=riscv64-linux-gnu- PLATFORM=generic make`；generic 平台为 FDT 驱动 | mainline OpenSBI `docs/platform/thead-c9xx.md`（github.com/riscv-software-src/opensbi） |
+| **DRAM 基址 0x40000000** | mainline Linux DTS `sunxi-d1s-t113.dtsi`：`mbus: dram-controller@3102000 { dma-ranges = <0 0x40000000 0x80000000> }`（2 GB 窗口） | 与 QEMU virt 的 0x80000000 不同——board/d1 已按此参数化 |
+| **UART0 基址 0x02500000 与寄存器几何** | 同 DTS：`uart0: serial@2500000`，`reg-io-width = <4>`、`reg-shift = <2>`（DW_apb_uart，32 位访问、偏移<<2）；UART1–5 在 0x02500400..0x02501400 | **关键移植事实**：只改基址不够——console.c 已按 `BOARD_UART_IO_WIDTH/REG_SHIFT` 参数化（qemu_virt=1/0，d1=4/2） |
+| **Sv39 / isa** | 同 DTS：C906 节点 `mmu-type = "riscv,sv39"`、`riscv,isa = "rv64imafdc"` | 架构约束（第 2 节）从社区说法升级为已核实 |
+| 控制台 115200n8（uart0@PB8/PB9） | Nezha 板级 DTS：`chosen { stdout-path = "serial0:115200n8" }`、`aliases { serial0 = &uart0 }`、`&uart0 { pinctrl-0 = <&uart0_pb8_pins> }` | 大脑链路波特率与 UART 落点 |
+| I²C2 = 0x02502800（PB0/PB1，Nezha 已启用） | Nezha 板级 DTS：`&i2c2 { pinctrl-0 = <&i2c2_pb0_pins>; status = "okay" }`；SoC dtsi `i2c2: i2c@2502800` | AS5600 的候选落点 |
+| PLIC = 0x10000000 | SoC dtsi：`plic: interrupt-controller@10000000` | 与 QEMU virt 的 UART 基址撞号——地址图确实完全不同，板级参数化是必需而非锦上添花 |
+| timer = 0x02050000；pinctrl = 0x02000000；CCU = 0x02001000 | SoC dtsi（`timer@2050000`、`pinctrl@2000000`、`clock-controller@2001000`） | 后续定时器路径与引脚复用实现的输入 |
 
 ### 待核实（采购前必须补齐，未核实不得写"已支持"）
 
 | 项 | 为什么重要 | 现状 |
 |---|---|---|
-| DRAM 基址与 OpenSBI 跳转地址 | QEMU virt 的 DRAM 从 0x80000000 起，D1 的 DRAM 起点不同（社区一致说法为 **0x40000000**）——`linker.ld`、`mmu.c`、`user.c` 里写死的 0x80000000 必须板级化 | 社区一致；D1 手册原文未直接取得（linux-sunxi.org 宕机），按手册核对后升级为已核实 |
-| UART 基址/时钟/引脚复用 | 现写 0x10000000（QEMU virt）；社区一致说法为 sunxi UART 在 **0x02500000** 一带 | 同上：需按 D1 手册与引脚复用表核对 |
+| PWM 控制器基址与寄存器模型 | 电机速度命令的出口（`set_velocity` 占空比） | mainline DTS 暂无 PWM 节点（Nezha 注释："PWM controller is not yet supported"）；需 D1 手册 |
 | OpenSBI fw_dynamic 在 BOOT0 之后的装载/跳转约定 | boot.S 假设进 S 态（a0=hartid, a1=dtb）；D1 链路为 BootROM → BOOT0 → OpenSBI → boot.S | 已核实到「generic 平台 + FDT」这一层；fw_dynamic 与 BOOT0 的衔接需按实际 BSP 构建 |
-| GPIO/PWM/I²C 引脚复用表 | AS5600（I²C）与 PWM 输出的具体引脚 | 需引脚复用表 |
+| GPIO/PWM 引脚复用表 | PWM 输出的具体引脚（I²C 已核） | 需引脚复用表 |
 
 ## 3. 采购清单（预算 100 元内：主控板/驱动器/编码器）
 

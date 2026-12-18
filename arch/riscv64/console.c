@@ -7,26 +7,53 @@
  */
 #include "arch.h"
 
-#define UART_BASE BOARD_UART_BASE
+#define UART_BASE ((unsigned long)BOARD_UART_BASE)
 #define UART_THR  0x00
 #define UART_LSR  0x05
 #define LSR_THRE  0x20
+#define LSR_DR    0x01
 
-static inline void mmio_write8(unsigned long addr, u8 v)
+/*
+ * 寄存器几何由板卡决定（BOARD_UART_IO_WIDTH / BOARD_UART_REG_SHIFT）：
+ * QEMU virt 是 1 字节、无移位；D1 的 DW_apb_uart 是 32 位访问、
+ * 偏移<<2（reg-io-width=4、reg-shift=2，mainline DTS 已核实）。
+ * 寄存器语义（THR/LSR 位定义）两种几何相同。
+ */
+#if BOARD_UART_IO_WIDTH == 4
+
+static inline u32 uart_read(unsigned off)
 {
-        *(volatile u8 *)addr = v;
+        return *(volatile u32 *)(UART_BASE +
+                                 (unsigned)(off << BOARD_UART_REG_SHIFT));
 }
 
-static inline u8 mmio_read8(unsigned long addr)
+static inline void uart_write(unsigned off, u32 v)
 {
-        return *(volatile u8 *)addr;
+        *(volatile u32 *)(UART_BASE +
+                          (unsigned)(off << BOARD_UART_REG_SHIFT)) = v;
 }
+
+#else /* BOARD_UART_IO_WIDTH == 1 */
+
+static inline u8 uart_read(unsigned off)
+{
+        return *(volatile u8 *)(UART_BASE +
+                                (unsigned)(off << BOARD_UART_REG_SHIFT));
+}
+
+static inline void uart_write(unsigned off, u8 v)
+{
+        *(volatile u8 *)(UART_BASE +
+                         (unsigned)(off << BOARD_UART_REG_SHIFT)) = v;
+}
+
+#endif
 
 static void serial_putc(char c)
 {
-        while (!(mmio_read8(UART_BASE + UART_LSR) & LSR_THRE))
+        while (!(uart_read(UART_LSR) & LSR_THRE))
                 ;
-        mmio_write8(UART_BASE + UART_THR, (u8)c);
+        uart_write(UART_THR, (u8)c);
 }
 
 /*
@@ -35,9 +62,9 @@ static void serial_putc(char c)
  */
 int arch_trychar(void)
 {
-        if (!(mmio_read8(UART_BASE + UART_LSR) & 0x01u))
+        if (!(uart_read(UART_LSR) & LSR_DR))
                 return -1;
-        return (int)mmio_read8(UART_BASE + UART_THR);
+        return (int)uart_read(UART_THR) & 0xFFu;
 }
 
 void arch_puts(const char *s)
@@ -116,3 +143,4 @@ void arch_report_protection(void)
         arch_puts("  => memory is translated in S-mode; there is no user mode here,\n");
         arch_puts("     so an upper brain runs with the same privilege as the base.\n");
 }
+

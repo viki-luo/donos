@@ -42,15 +42,21 @@ Source: the official Sipeed Wiki page "Lichee RV - Nezha CM" (wiki.sipeed.com/ha
 | System images | Tina Linux / Debian / YoC RTOS | the official BSP contains an OpenSBI build |
 | Flashing flow | PhoenixCard (Windows) + TF card in "boot card" mode; the boot log shows `BOOT0 is starting` (BootROM → BOOT0 → …) | official [flash.html](https://wiki.sipeed.com/hardware/zh/lichee/RV/flash.html) |
 | OpenSBI build convention | mainline OpenSBI supports the T-HEAD C9xx (including the C906) via the **generic platform**: `CROSS_COMPILE=riscv64-linux-gnu- PLATFORM=generic make`; the generic platform is FDT-driven | mainline OpenSBI `docs/platform/thead-c9xx.md` (github.com/riscv-software-src/opensbi) |
+| **DRAM base 0x40000000** | mainline Linux DTS `sunxi-d1s-t113.dtsi`: `mbus: dram-controller@3102000 { dma-ranges = <0 0x40000000 0x80000000> }` (2 GB window) | differs from QEMU virt's 0x80000000 — board/d1 parameterized accordingly |
+| **UART0 base 0x02500000 and register geometry** | same DTS: `uart0: serial@2500000` with `reg-io-width = <4>`, `reg-shift = <2>` (DW_apb_uart, 32-bit access, offset<<2); UART1–5 at 0x02500400..0x02501400 | **key porting fact**: changing the base alone is not enough — console.c is now parameterized via `BOARD_UART_IO_WIDTH/REG_SHIFT` (qemu_virt=1/0, d1=4/2) |
+| **Sv39 / isa** | same DTS: the C906 node declares `mmu-type = "riscv,sv39"`, `riscv,isa = "rv64imafdc"` | the section-2 architecture constraint upgraded from community consensus to verified |
+| Console 115200n8 (uart0@PB8/PB9) | Nezha board DTS: `chosen { stdout-path = "serial0:115200n8" }`, `aliases { serial0 = &uart0 }`, `&uart0 { pinctrl-0 = <&uart0_pb8_pins> }` | brain-link baud rate and UART landing point |
+| I²C2 = 0x02502800 (PB0/PB1, enabled on Nezha) | Nezha board DTS: `&i2c2 { pinctrl-0 = <&i2c2_pb0_pins>; status = "okay" }`; SoC dtsi `i2c2: i2c@2502800` | candidate landing point for the AS5600 |
+| PLIC = 0x10000000 | SoC dtsi: `plic: interrupt-controller@10000000` | collides with QEMU virt's UART address — the address maps really are different; board parameterization is a necessity, not polish |
+| timer = 0x02050000; pinctrl = 0x02000000; CCU = 0x02001000 | SoC dtsi (`timer@2050000`, `pinctrl@2000000`, `clock-controller@2001000`) | inputs for the later timer path and pin-mux work |
 
 ### Still unverified (must be closed before ordering; never write "supported" for an unverified item)
 
 | Item | Why it matters | Status |
 |---|---|---|
-| DRAM base and OpenSBI jump address | QEMU virt's DRAM starts at 0x80000000; the D1's DRAM starts elsewhere (community consensus: **0x40000000**) — the 0x80000000 values hard-coded in `linker.ld`, `mmu.c` and `user.c` must become board parameters | community-consistent; the D1 manual itself was not directly reachable (linux-sunxi.org down), upgrade to verified once checked against the manual |
-| UART base/clock/pin mux | currently 0x10000000 (QEMU virt); community consensus puts sunxi UARTs around **0x02500000** | same: verify against the D1 manual and the pin-mux table |
+| PWM controller base and register model | the exit for motor speed commands (`set_velocity` duty cycle) | mainline DTS has no PWM node yet (Nezha comment: "PWM controller is not yet supported"); needs the D1 manual |
 | OpenSBI fw_dynamic loading/jump convention after BOOT0 | boot.S assumes S-mode entry (a0=hartid, a1=dtb); the D1 chain is BootROM → BOOT0 → OpenSBI → boot.S | verified down to "generic platform + FDT"; the fw_dynamic/BOOT0 handover needs the actual BSP build |
-| GPIO/PWM/I²C pin-mux table | concrete pins for the AS5600 (I²C) and the PWM output | needs the pin-mux table |
+| GPIO/PWM pin-mux table | concrete pins for the PWM output (I²C already verified) | needs the pin-mux table |
 
 ## 3. Procurement list (budget 100 RMB for board/driver/encoder)
 

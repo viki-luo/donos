@@ -14,6 +14,8 @@
                                           * （OpenSBI fw_dynamic 的跳转偏移，
                                           * 链接脚本用，无后缀整数） */
 #define BOARD_UART_BASE     0x10000000   /* 16550 兼容 UART */
+#define BOARD_UART_IO_WIDTH 1            /* 寄存器访问宽度（字节） */
+#define BOARD_UART_REG_SHIFT 0           /* 寄存器步长：offset << SHIFT */
 #define BOARD_HAS_PCI       1            /* QEMU virt 有 PCIe ECAM */
 #define BOARD_PCI_ECAM_BASE 0x30000000
 
