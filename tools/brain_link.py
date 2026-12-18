@@ -28,6 +28,7 @@ from pathlib import Path
 VER = 1
 REQ_TASK = 0x01
 REQ_QUERY = 0x02
+REQ_CANCEL = 0x03
 RSP_ACCEPT = 0x81
 RSP_REJECT = 0x82
 RSP_STATUS = 0x83
@@ -383,6 +384,62 @@ def main():
             if not status[4]:
                 raise RuntimeError("partial frame changed task state")
             print(f"OK {args.arch}: partial frame was never accepted")
+
+            # Deterministic CANCEL phase. The axis rests at target-mm after
+            # the first task, so a new task toward 0 mm is guaranteed to be
+            # RUNNING when the cancel arrives (no race with completion).
+            # Assertions: STATUS reports cancelled=1 with stop_confirmed=1
+            # and done=0 (a cancelled task never reports done); a fresh task
+            # is then accepted and completes normally.
+            away = task_frame(args.request + 1, q_milli(0),
+                              q_milli(args.tolerance_mm),
+                              q_milli(args.rate_mm_s), period_ns)
+            session.send(away)
+            session.receipt(RSP_ACCEPT)
+            session.send(frame(REQ_CANCEL, 12))
+            session.receipt(RSP_ACCEPT)
+            deadline = time.monotonic() + args.task_timeout
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("cancel never latched")
+                session.send(frame(REQ_QUERY, 13))
+                _, status = session.receipt(RSP_STATUS, timeout=5)
+                if struct.unpack("<I", status[:4])[0] == args.request + 1:
+                    if not status[11]:
+                        time.sleep(0.1)
+                        continue
+                    if not status[7]:
+                        raise RuntimeError(
+                            "cancel latched without stop confirmation")
+                    if status[4]:
+                        raise RuntimeError("cancelled task reported done")
+                    break
+                time.sleep(0.1)
+            print(f"OK {args.arch}: cancel latched cancelled+confirmed, "
+                  f"never done")
+
+            session.send(task_frame(args.request + 2, q_milli(args.target_mm),
+                                    q_milli(args.tolerance_mm),
+                                    q_milli(args.rate_mm_s), period_ns))
+            session.receipt(RSP_ACCEPT)
+            deadline = time.monotonic() + args.task_timeout
+            status = None
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("post-cancel task did not complete")
+                session.send(frame(REQ_QUERY, 14))
+                _, status = session.receipt(RSP_STATUS, timeout=5)
+                if struct.unpack("<I", status[:4])[0] == args.request + 2:
+                    if status[11]:
+                        raise RuntimeError(
+                            "post-cancel task stayed cancelled")
+                    if status[4]:
+                        break
+                time.sleep(0.1)
+            if not status[7]:
+                raise RuntimeError(
+                    "post-cancel task done without stop confirmation")
+            print(f"OK {args.arch}: fresh task after cancel completed")
             session.close()
             return 0
     finally:
