@@ -38,16 +38,17 @@
 | 启动介质 | TF 卡槽（官方已验证至 1 TB），FEL 按键进入下载模式 | BootROM → TF 卡上的 OpenSBI（T-Head D1 分支）→ boot.S |
 | USB | Type-C OTG（USB0）+ USB Host | 供电 + 可选调试 |
 | 系统镜像 | Tina Linux / Debian / YoC RTOS | 官方 BSP 含 OpenSBI 构建 |
+| 烧录流程 | PhoenixCard（Windows）+ TF 卡「启动卡」模式；启动链日志可见 `BOOT0 is starting`（BootROM → BOOT0 → …） | 官方 [flash.html](https://wiki.sipeed.com/hardware/zh/lichee/RV/flash.html) |
+| OpenSBI 构建约定 | mainline OpenSBI 经 **generic 平台**支持 T-HEAD C9xx（含 C906）：`CROSS_COMPILE=riscv64-linux-gnu- PLATFORM=generic make`；generic 平台为 FDT 驱动 | mainline OpenSBI `docs/platform/thead-c9xx.md`（github.com/riscv-software-src/opensbi） |
 
 ### 待核实（采购前必须补齐，未核实不得写"已支持"）
 
-| 项 | 为什么重要 |
-|---|---|
-| DRAM 基址与 OpenSBI 跳转地址 | QEMU virt 的 DRAM 从 0x80000000 起，D1 从 **0x40000000** 起——`linker.ld`、`mmu.c`、`user.c` 里写死的 0x80000000 必须板级化 |
-| OpenSBI D1 分支的具体构建与 fw_dynamic 跳转约定 | boot.S 假设 OpenSBI 进 S 态（a0=hartid, a1=dtb），需按 T-Head OpenSBI 实际版本核对 |
-| UART 基址/时钟/引脚复用 | 现写 0x10000000（QEMU virt）；sunxi UART 在 0x02500000 一带，需按手册与引脚复用表核实 |
-| GPIO/PWM/I²C 引脚复用表 | AS5600（I²C）与 PWM 输出的具体引脚 |
-| 烧录流程 | flash.html 页面的 TF 卡烧录步骤与工具 |
+| 项 | 为什么重要 | 现状 |
+|---|---|---|
+| DRAM 基址与 OpenSBI 跳转地址 | QEMU virt 的 DRAM 从 0x80000000 起，D1 的 DRAM 起点不同（社区一致说法为 **0x40000000**）——`linker.ld`、`mmu.c`、`user.c` 里写死的 0x80000000 必须板级化 | 社区一致；D1 手册原文未直接取得（linux-sunxi.org 宕机），按手册核对后升级为已核实 |
+| UART 基址/时钟/引脚复用 | 现写 0x10000000（QEMU virt）；社区一致说法为 sunxi UART 在 **0x02500000** 一带 | 同上：需按 D1 手册与引脚复用表核对 |
+| OpenSBI fw_dynamic 在 BOOT0 之后的装载/跳转约定 | boot.S 假设进 S 态（a0=hartid, a1=dtb）；D1 链路为 BootROM → BOOT0 → OpenSBI → boot.S | 已核实到「generic 平台 + FDT」这一层；fw_dynamic 与 BOOT0 的衔接需按实际 BSP 构建 |
+| GPIO/PWM/I²C 引脚复用表 | AS5600（I²C）与 PWM 输出的具体引脚 | 需引脚复用表 |
 
 ## 3. 采购清单（预算 100 元内：主控板/驱动器/编码器）
 

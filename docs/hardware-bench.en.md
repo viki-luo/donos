@@ -38,16 +38,17 @@ Source: the official Sipeed Wiki page "Lichee RV - Nezha CM" (wiki.sipeed.com/ha
 | Boot media | TF-card slot (officially tested to 1 TB), FEL button for download mode | BootROM → OpenSBI (T-Head D1 branch) on the TF card → boot.S |
 | USB | Type-C OTG (USB0) + USB Host | power plus optional debugging |
 | System images | Tina Linux / Debian / YoC RTOS | the official BSP contains an OpenSBI build |
+| Flashing flow | PhoenixCard (Windows) + TF card in "boot card" mode; the boot log shows `BOOT0 is starting` (BootROM → BOOT0 → …) | official [flash.html](https://wiki.sipeed.com/hardware/zh/lichee/RV/flash.html) |
+| OpenSBI build convention | mainline OpenSBI supports the T-HEAD C9xx (including the C906) via the **generic platform**: `CROSS_COMPILE=riscv64-linux-gnu- PLATFORM=generic make`; the generic platform is FDT-driven | mainline OpenSBI `docs/platform/thead-c9xx.md` (github.com/riscv-software-src/opensbi) |
 
 ### Still unverified (must be closed before ordering; never write "supported" for an unverified item)
 
-| Item | Why it matters |
-|---|---|
-| DRAM base and OpenSBI jump address | QEMU virt's DRAM starts at 0x80000000; the D1 starts at **0x40000000** — the 0x80000000 values hard-coded in `linker.ld`, `mmu.c` and `user.c` must become board parameters |
-| The exact OpenSBI D1-branch build and its fw_dynamic jump convention | boot.S assumes OpenSBI enters S-mode (a0=hartid, a1=dtb); verify against the actual T-Head OpenSBI version |
-| UART base/clock/pin mux | currently 0x10000000 (QEMU virt); sunxi UARTs live around 0x02500000 — verify against the manual and the pin-mux table |
-| GPIO/PWM/I²C pin-mux table | concrete pins for the AS5600 (I²C) and the PWM output |
-| Flashing flow | the TF-card flashing steps and tools from the flash.html page |
+| Item | Why it matters | Status |
+|---|---|---|
+| DRAM base and OpenSBI jump address | QEMU virt's DRAM starts at 0x80000000; the D1's DRAM starts elsewhere (community consensus: **0x40000000**) — the 0x80000000 values hard-coded in `linker.ld`, `mmu.c` and `user.c` must become board parameters | community-consistent; the D1 manual itself was not directly reachable (linux-sunxi.org down), upgrade to verified once checked against the manual |
+| UART base/clock/pin mux | currently 0x10000000 (QEMU virt); community consensus puts sunxi UARTs around **0x02500000** | same: verify against the D1 manual and the pin-mux table |
+| OpenSBI fw_dynamic loading/jump convention after BOOT0 | boot.S assumes S-mode entry (a0=hartid, a1=dtb); the D1 chain is BootROM → BOOT0 → OpenSBI → boot.S | verified down to "generic platform + FDT"; the fw_dynamic/BOOT0 handover needs the actual BSP build |
+| GPIO/PWM/I²C pin-mux table | concrete pins for the AS5600 (I²C) and the PWM output | needs the pin-mux table |
 
 ## 3. Procurement list (budget 100 RMB for board/driver/encoder)
 
