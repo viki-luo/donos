@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * kernel/endpoint.h — C-04 最小端点机制（能力与队列）
+ *
+ * 固定容量端点表：世代句柄（不复用）、每端点 FIFO、创建者即
+ * OWN/RECEIVE/SEND（根服务授予接口与 SEND 委托属后续阶段，
+ * 首版剪裁已在 CHANGELOG 声明）。消息为 donos_message_v1
+ * （144 字节），头校验走 include/donos/abi_v1.h 的现成校验器。
+ *
+ * 不含并发原语（单核协作模型，check-single-core 扫描约束）。
+ */
+#ifndef DONOS_KERNEL_ENDPOINT_H
+#define DONOS_KERNEL_ENDPOINT_H
+
+#include "../../include/donos/abi_v1.h"
+#include <stdint.h>
+
+#define KERNEL_ENDPOINT_MAX       8u
+#define KERNEL_ENDPOINT_QUEUE_MAX 64u
+#define KERNEL_ENDPOINT_MSG_BYTES 144u   /* sizeof(donos_message_v1) */
+
+void kernel_endpoint_init(void);
+
+/* create: capacity 1..64, flags 必须为 0；成功返回世代句柄（>0）。
+ * owner 为创建者上下文句柄（权限主体）。 */
+int64_t kernel_endpoint_create(uint64_t capacity, uint64_t flags,
+                               int64_t owner);
+
+/* send: 校验入口参数（capacity 语义的句柄存在、权限、144 字节头），
+ * 队满返回 E_AGAIN（不覆盖、不分配序号）。成功时内核回填
+ * source=sender、sequence=每端点从 1 递增，然后入队。 */
+int64_t kernel_endpoint_send(uint64_t endpoint, int64_t sender,
+                             const uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES]);
+
+/* wait: 单次队列检查。有消息则出队一条复制到 out 并返回 0；
+ * 队空返回 E_AGAIN（timeout 的阻塞语义属后续协作等待机制，
+ * 本版不做内核态睡眠——文档已如实注明）。句柄无效返回 E_INVAL。 */
+int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
+                             uint8_t out[KERNEL_ENDPOINT_MSG_BYTES]);
+
+#endif /* DONOS_KERNEL_ENDPOINT_H */

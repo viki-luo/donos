@@ -1,6 +1,6 @@
 # DONos 系统调用 ABI v1（未发布修订）
 
-权威布局为 `include/donos/abi_v1.h`。v1 尚未发布，因此本次可修正草案而不提升版本。本文不宣称系统调用入口、权限、IPC 队列或用户态已实现。ABI 不采用路径或文件描述符。
+权威布局为 `include/donos/abi_v1.h`。v1 尚未发布，因此本次可修正草案而不提升版本。endpoint_*（3/4/5）已实现 C-04 首版（端点表、世代句柄、FIFO、创建者权限）；权限系统与跨上下文 IPC 其余语义仍未实现。ABI 不采用路径或文件描述符。
 
 ## 1. 入口与寄存器
 
@@ -32,6 +32,8 @@ sys_yield（6）的语义：调用后完整用户现场被保存，控制权立�
 | 6 | sys_yield | 无 | 0 |
 | 7 | sys_exit | status | 不返回 |
 | 8 | sys_time_read | 无 | 单调纳秒（<=INT64_MAX） |
+
+endpoint（C-04 首版）：端点表 8 个槽、世代句柄（不复用）、每端点 FIFO（容量 1..64，队满 E_AGAIN 不覆盖）。`input_ptr`/`output_ptr` 为栈页内 144 字节消息缓冲，内核经用户页别名校验（VA 范围检查 + 池地址换算）。入队成功时内核回填消息的 `source=sender` 与每端点递增 `sequence`（从 1 开始）。权限首版：仅创建者可读可写。wait 为单次队列检查，队空 E_AGAIN；阻塞/超时协作语义属后续机制，本版不睡眠。
 
 capacity=1..64，create flags=0。未知调用返回 E_NOSYS。time_read 超出有符号返回范围时返回 E_OVERFLOW，不返回负时间。端点句柄的编码和分配必须限制到 INT64_MAX；0无效，世代耗尽退休，不复用旧身份。物件 wire 使用完整u64值，与端点句柄不同。
 

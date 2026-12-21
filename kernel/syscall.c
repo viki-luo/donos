@@ -5,13 +5,15 @@
  * C-01 只打通「无物理副作用」的路径：
  *   - sys_time_read（8）：返回执行层单调时钟（已有 object_now_ns）。
  *   - sys_yield（6）：C-01 为协作式，无其他可运行上下文时直接返回 0。
- *   - sys_exit（7）：标记当前上下文退出（见 kernel_ctx_exit）。
- *   其余（motion_apply/object_read/endpoint_*）返回 E_NOSYS：
- *   它们需要 C-02 用户指针校验、IPC 阶段端点队列、C-04 能力检查。
+ *   endpoint_*（C-04 首版）：端点表 + 世代句柄 + FIFO，用户指针
+ *   经 arch_user_frame 池别名校验换算；motion_apply/object_read
+ *   仍返回 E_NOSYS（需要设备能力检查，后续阶段）。
  *
  * 契约（executor-contract §5 C-01）：退出路径不触碰物件表。
  */
 #include "syscall.h"
+#include "endpoint.h"
+#include "user.h"
 #include "context.h"
 
 static kernel_syscall_stats_t stats;
@@ -23,6 +25,26 @@ const kernel_syscall_stats_t *kernel_syscall_stats(void)
 
 /* 由 base/object.c 提供：执行层单调时钟（纳秒）。 */
 uint64_t object_now_ns(void);
+
+
+/*
+ * 用户栈页指针校验与内核侧地址换算。用户 VA 空间就是两个固定页
+ * （code@0x400000、stack@0x401000），内核侧地址来自 arch_user_frame
+ * 的恒等映射池——不需要跨页表拷贝。
+ * 返回 0 表示范围非法（越页/越界）；否则返回内核侧可读写字节指针。
+ */
+static uint8_t *user_stack_buf(int64_t owner, uint64_t va, uint64_t size)
+{
+        kernel_ctx_t c = (kernel_ctx_t)owner;
+        uint8_t *base;
+        uint64_t lo = KERNEL_USER_STACK_VA, hi = KERNEL_USER_STACK_TOP;
+
+        if (owner == 0 || va < lo || size == 0 || size > 0x1000u ||
+            va > hi - size)
+                return 0;
+        base = arch_user_frame((unsigned)kernel_ctx_inspect(c)->priv, 1);
+        return base ? base + (va - lo) : 0;
+}
 
 static int64_t sys_time_read(void)
 {
@@ -65,12 +87,57 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
         case DONOS_SYS_EXIT:
                 ret = sys_exit(a1);
                 break;
+        case DONOS_SYS_ENDPOINT_CREATE:
+                /* capacity=a1, flags=a2；创建者=当前上下文 */
+                ret = kernel_endpoint_create(
+                        a1, a2, (int64_t)kernel_ctx_current());
+                break;
+        case DONOS_SYS_ENDPOINT_SEND:
+                /* endpoint=a1, input_ptr=a2, input_size=a3 */
+                {
+                        uint8_t *src = user_stack_buf(
+                                (int64_t)kernel_ctx_current(), a2, a3);
+                        uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES];
+                        unsigned k;
+
+                        if (!src || a3 != KERNEL_ENDPOINT_MSG_BYTES) {
+                                ret = DONOS_E_INVAL;
+                                stats.nosys_calls++;
+                                break;
+                        }
+                        for (k = 0; k < a3; k++)
+                                msg[k] = src[k];
+                        ret = kernel_endpoint_send(
+                                a1, (int64_t)kernel_ctx_current(), msg);
+                        for (k = 0; k < a3; k++)
+                                src[k] = 0;   /* 已消费的输入清零 */
+                }
+                break;
+        case DONOS_SYS_ENDPOINT_WAIT:
+                /* endpoint=a1, output_ptr=a2, output_size=a3,
+                 * timeout_ns=a4（首版轮询语义：队空 E_AGAIN，不阻塞） */
+                {
+                        uint8_t *dst = user_stack_buf(
+                                (int64_t)kernel_ctx_current(), a2, a3);
+                        uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES];
+                        unsigned k;
+
+                        if (!dst || a3 != KERNEL_ENDPOINT_MSG_BYTES) {
+                                ret = DONOS_E_INVAL;
+                                stats.nosys_calls++;
+                                break;
+                        }
+                        ret = kernel_endpoint_wait(
+                                a1, (int64_t)kernel_ctx_current(), msg);
+                        if (ret == 0) {
+                                for (k = 0; k < a3; k++)
+                                        dst[k] = msg[k];
+                        }
+                }
+                break;
         case DONOS_SYS_MOTION_APPLY:
         case DONOS_SYS_OBJECT_READ:
-        case DONOS_SYS_ENDPOINT_CREATE:
-        case DONOS_SYS_ENDPOINT_SEND:
-        case DONOS_SYS_ENDPOINT_WAIT:
-                /* 已定义但尚未实现：需要 C-02/C-04/IPC，绝不假装成功。 */
+                /* 已定义但尚未实现：需要设备能力检查，绝不假装成功。 */
                 ret = DONOS_E_NOSYS;
                 stats.nosys_calls++;
                 break;
@@ -83,3 +150,5 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
         stats.last_ret = ret;
         return ret;
 }
+
+

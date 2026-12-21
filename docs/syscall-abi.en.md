@@ -1,6 +1,6 @@
 # DONos syscall ABI v1 (unreleased revision)
 
-`include/donos/abi_v1.h` is the authoritative layout. v1 has not shipped, so this corrects its draft without incrementing the version. No syscall entry, authority, IPC queue or user-mode implementation is claimed. No paths or file descriptors are used.
+`include/donos/abi_v1.h` is the authoritative layout. v1 has not shipped, so this corrects its draft without incrementing the version. endpoint_* (3/4/5) is implemented (C-04 first version: the endpoint table, generational handles, FIFO, creator-only authority); the full authority system and all other IPC semantics remain unclaimed. No paths or file descriptors are used.
 
 ## 1. Entry and registers
 
@@ -32,6 +32,8 @@ sys_yield (6) semantics: the call saves the complete user machine state and hand
 | 6 | sys_yield | none | 0 |
 | 7 | sys_exit | status | never returns |
 | 8 | sys_time_read | none | monotonic ns (<=INT64_MAX) |
+
+endpoint_* (C-04 first version): an 8-slot endpoint table, generational handles (never reused), a per-endpoint FIFO (capacity 1..64; a full queue returns E_AGAIN without overwrite). input_ptr/output_ptr are 144-byte message buffers in the user stack page; the kernel validates them through the user-page alias (VA range check plus pool address translation). On successful enqueue the kernel backfills the message's source=sender and the per-endpoint increasing sequence (starting at 1). First-version authority: only the creator may read and write. wait performs a single queue check, E_AGAIN when empty; blocking/timeout cooperation is a later mechanism and this version never sleeps.
 
 Capacity is 1..64, create flags=0. Unknown calls return E_NOSYS. time_read returns E_OVERFLOW above the signed result range, never negative time. Endpoint encoding/allocation must stay <=INT64_MAX; zero is invalid, exhausted generations retire. Object wires retain full u64 identity and differ from endpoint handles.
 
