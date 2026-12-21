@@ -5,7 +5,7 @@
  * 语义（与 docs/syscall-abi.md 对齐）：
  *   - 句柄 = (世代 << 8) | (索引 + 1)，世代从 1 递增，永不复用；
  *     世代耗尽（UINT8_MAX）则该槽退休。句柄 > 0，编码 <= INT64_MAX。
- *   - capacity 1..64；flags 必须为 0（首版未定义任何标志位）。
+ *   - capacity 1..16；flags 必须为 0（首版未定义任何标志位）。
  *   - 消息 donos_message_v1（144 字节）：abi_version==1、
  *     size_bytes==144、source==0、sequence==0、flags==0、
  *     destination==endpoint、kind<=1 由 donos_message_validate_v1
@@ -31,8 +31,6 @@ typedef struct {
         uint64_t count;    /* 队列中的消息数 */
         uint64_t seq;      /* 已分配的最大序号（从 0，入队时 ++） */
         uint8_t  msgs[KERNEL_ENDPOINT_QUEUE_MAX][KERNEL_ENDPOINT_MSG_BYTES];
-        int64_t  senders[KERNEL_ENDPOINT_QUEUE_MAX];
-        uint64_t seqs[KERNEL_ENDPOINT_QUEUE_MAX];
 } endpoint_slot_t;
 
 static endpoint_slot_t table[KERNEL_ENDPOINT_MAX];
@@ -167,8 +165,6 @@ int64_t kernel_endpoint_send(uint64_t endpoint, int64_t sender,
                 for (k = 0; k < KERNEL_ENDPOINT_MSG_BYTES; k++)
                         e->msgs[tail][k] = ((const uint8_t *)&m)[k];
         }
-        e->senders[tail] = sender;
-        e->seqs[tail] = seq;
         e->seq = seq;
         e->count++;
         return 0;
@@ -199,6 +195,7 @@ int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
         e->count--;
         return 0;
 }
+
 
 
 

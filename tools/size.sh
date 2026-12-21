@@ -30,10 +30,14 @@ if [ "$SELFTEST" = "1" ]; then
         # 预算按页对齐上调，仍保留余量捕捉意外膨胀。
         # 注意：两个引导路径都把 .bss 并进文件承载的 .data（x86 PVH 只
         # 映射 FileSiz>0 的段），用户帧池因此计入 load/static_ram 口径。
-        X86_LOAD_MAX=$((376 * 1024))
-        X86_STATIC_MAX=$((262 * 1024))
+        # C-04 端点机制（kernel/endpoint.c，4 槽 × 16 条 × 144 B 的静态
+        # FIFO + 探针与断言）按实测再上调：x86 load 397,332 / static
+        # 270,336；rv load 313,648 / static 258,192。预算按页对齐上调，
+        # 仍保留余量捕捉意外膨胀。
+        X86_LOAD_MAX=$((392 * 1024))
+        X86_STATIC_MAX=$((268 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((296 * 1024))
+        RV_LOAD_MAX=$((312 * 1024))
         RV_STATIC_MAX=$((256 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR="selftest"
@@ -47,10 +51,13 @@ else
         # （kernel/brainlink.c）作为产品机制同样编入发布镜像（约 4 KiB/架），
         # 预算按实测上调：x86 load 241,684 / static 204,800；
         # rv load 163,856 / static 204,816。
-        X86_LOAD_MAX=$((240 * 1024))
-        X86_STATIC_MAX=$((208 * 1024))
+        # C-04 端点机制在发布镜像同样编入（4 槽 × 16 条 × 144 B FIFO +
+        # 几条断言）而非测试代码，按实测再上调：x86 load 253,972 / static
+        # 217,088；rv load 176,144 / static 210,944。
+        X86_LOAD_MAX=$((252 * 1024))
+        X86_STATIC_MAX=$((216 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((168 * 1024))
+        RV_LOAD_MAX=$((176 * 1024))
         RV_STATIC_MAX=$((208 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR=""

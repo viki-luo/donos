@@ -33,9 +33,9 @@ sys_yield（6）的语义：调用后完整用户现场被保存，控制权立�
 | 7 | sys_exit | status | 不返回 |
 | 8 | sys_time_read | 无 | 单调纳秒（<=INT64_MAX） |
 
-endpoint（C-04 首版）：端点表 8 个槽、世代句柄（不复用）、每端点 FIFO（容量 1..64，队满 E_AGAIN 不覆盖）。`input_ptr`/`output_ptr` 为栈页内 144 字节消息缓冲，内核经用户页别名校验（VA 范围检查 + 池地址换算）。入队成功时内核回填消息的 `source=sender` 与每端点递增 `sequence`（从 1 开始）。权限首版：仅创建者可读可写。wait 为单次队列检查，队空 E_AGAIN；阻塞/超时协作语义属后续机制，本版不睡眠。
+endpoint（C-04 首版）：端点表 4 个槽、世代句柄（不复用）、每端点 FIFO（容量 1..16，队满 E_AGAIN 不覆盖）。`input_ptr`/`output_ptr` 为栈页内 144 字节消息缓冲，内核经用户页别名校验（VA 范围检查 + 池地址换算）。入队成功时内核回填消息的 `source=sender` 与每端点递增 `sequence`（从 1 开始）。权限首版：仅创建者可读可写。wait 为单次队列检查，队空 E_AGAIN；阻塞/超时协作语义属后续机制，本版不睡眠。
 
-capacity=1..64，create flags=0。未知调用返回 E_NOSYS。time_read 超出有符号返回范围时返回 E_OVERFLOW，不返回负时间。端点句柄的编码和分配必须限制到 INT64_MAX；0无效，世代耗尽退休，不复用旧身份。物件 wire 使用完整u64值，与端点句柄不同。
+capacity=1..16，create flags=0。未知调用返回 E_NOSYS。time_read 超出有符号返回范围时返回 E_OVERFLOW，不返回负时间。端点句柄的编码和分配必须限制到 INT64_MAX；0无效，世代耗尽退休，不复用旧身份。物件 wire 使用完整u64值，与端点句柄不同。
 
 ## 3. 数据布局
 
