@@ -69,6 +69,9 @@ void arch_irq_disable(void);
 /* 自启动以来经过的节拍数。由 IRQ0 累加。 */
 u64 arch_ticks(void);
 
+/* 内核单调时间：PIT 100Hz tick 转纳秒；独立于 object_run()。 */
+u64 arch_kernel_now_ns(void);
+
 /* 临时把节拍中断改到 hz；额定值见 report.h 的 ARCH_TICK_HZ。 */
 void arch_timer_hz(u32 hz);
 

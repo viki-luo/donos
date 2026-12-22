@@ -15,6 +15,7 @@
 #include "endpoint.h"
 #include "user.h"
 #include "context.h"
+#include "time.h"
 
 static kernel_syscall_stats_t stats;
 
@@ -23,9 +24,10 @@ const kernel_syscall_stats_t *kernel_syscall_stats(void)
         return &stats;
 }
 
-/* 由 base/object.c 提供：执行层单调时钟（纳秒）。 */
-uint64_t object_now_ns(void);
-
+/*
+ * kernel_now_ns() 来自架构单调时钟：x86 是 PIT tick，riscv 是 time CSR。
+ * 它不依赖 object_run()，因此适合 syscall 与未来 endpoint timeout。
+ */
 
 /*
  * 用户栈页指针校验与内核侧地址换算。用户 VA 空间就是两个固定页
@@ -51,7 +53,7 @@ static uint8_t *user_stack_buf(int64_t owner, uint64_t va, uint64_t size)
 
 static int64_t sys_time_read(void)
 {
-        uint64_t now = object_now_ns();
+        uint64_t now = kernel_now_ns();
         if (now > (uint64_t)INT64_MAX)
                 return DONOS_E_OVERFLOW;
         return (int64_t)now;

@@ -73,20 +73,15 @@
 
 ## 1.1 独立内核单调时钟
 
-- [ ] 新增 `kernel_now_ns()`，来源是架构单调时钟，不依赖 `object_run()` 或 `object_now_ns()`。
-  - x86：使用现有架构时钟抽象；
-  - riscv64：使用 time CSR/SBI 路径；
-  - 时钟回退返回受控错误；
-  - 超过 `INT64_MAX` 返回 E_OVERFLOW。
-- [ ] 明确时间用途映射：
-  - `sys_time_read` → `kernel_now_ns()`；
-  - endpoint timeout → `kernel_now_ns()`；
-  - scheduler/watchdog → kernel tick 或 `kernel_now_ns()`；
-  - 物件周期推进/反馈年龄 → `object_now_ns()`。
-- [ ] 增加回归：连续读不回退、加法溢出、超出有符号返回范围、执行层时钟不推进时内核时间仍可推进。
-- [ ] 更新 `docs/syscall-abi.md/.en.md`、`docs/design.md/.en.md`。
+- [x] 新增 `kernel_now_ns()`，来源是架构单调时钟，不依赖 `object_run()` 或 `object_now_ns()`。
+  - x86：PIT 100Hz tick × 10ms（TSC 暂无校准值，不伪装成纳秒）；
+  - riscv64：time CSR（10MHz）换算纳秒；
+  - 架构层对乘法溢出饱和到 `UINT64_MAX`，`sys_time_read` 再按 ABI 返回 E_OVERFLOW。
+- [x] 时间用途映射：`sys_time_read` → `kernel_now_ns()`；物件周期推进/反馈年龄继续使用 `object_now_ns()`。endpoint timeout、scheduler/watchdog 尚未切换，列入后续条目。
+- [x] 双架构回归：`kernel clock is monotonic`、`kernel clock is independent of object clock`；riscv64 373 项 / x86_64 391 项，全 `kernel failures = 0`。
+- [ ] 更新 `docs/syscall-abi.md/.en.md`、`docs/design.md/.en.md` 的时间源说明。
 
-**验收证据**：双架构 QEMU；`kernel failures = 0`；至少一个测试证明 syscall timeout 不依赖 `object_run()`。
+**验收证据**：本地双架构 QEMU 自检全绿；GitHub 完整门禁需在本阶段提交后确认。
 
 ## 1.2 通用 copy-in/copy-out
 

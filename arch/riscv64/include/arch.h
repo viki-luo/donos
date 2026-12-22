@@ -34,7 +34,18 @@ static inline u64 arch_time(void)
 
 static inline u64 arch_time_ns(void)
 {
-        return arch_time() * (1000000000ULL / ARCH_TIME_HZ);
+        u64 t = arch_time();
+        const u64 scale = 1000000000ULL / ARCH_TIME_HZ;
+
+        if (t > UINT64_MAX / scale)
+                return UINT64_MAX;
+        return t * scale;
+}
+
+/* 内核单调时间：直接来自 time CSR，独立于 object_run()。 */
+static inline u64 arch_kernel_now_ns(void)
+{
+        return arch_time_ns();
 }
 
 /* ------------------------------------------------------------------ */

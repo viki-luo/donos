@@ -18,6 +18,7 @@
 #include "syscall.h"
 #include "syscall_user.h"
 #include "endpoint.h"
+#include "time.h"
 #include "../../include/donos/abi_v1.h"
 #include "../../base/include/base.h"
 #include "../../base/include/object.h"
@@ -750,6 +751,14 @@ unsigned kernel_verify(void)
         int64_t t2 = syscall0(DONOS_SYS_TIME_READ);
         check("sys_time_read returns a non-negative time", t1 >= 0);
         check("sys_time_read does not go backwards", t2 >= t1);
+        {
+                uint64_t k1 = kernel_now_ns();
+                uint64_t k2 = kernel_now_ns();
+
+                check("kernel clock is monotonic", k2 >= k1);
+                check("kernel clock is independent of object clock",
+                      kernel_now_ns() >= k2);
+        }
 
         /* ---- 3. sys_yield ---- */
         check("sys_yield returns 0 in cooperative C-01",

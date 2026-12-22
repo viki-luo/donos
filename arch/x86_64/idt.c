@@ -165,6 +165,15 @@ u64 arch_ticks(void)
         return tick_count;
 }
 
+u64 arch_kernel_now_ns(void)
+{
+        const u64 ns_per_tick = 1000000000ULL / 100u;
+
+        if (tick_count > UINT64_MAX / ns_per_tick)
+                return UINT64_MAX;
+        return tick_count * ns_per_tick;
+}
+
 /* 中断风暴测试：直接重编 PIT；额定频率恢复也走同一条路。 */
 void arch_timer_hz(u32 hz)
 {
