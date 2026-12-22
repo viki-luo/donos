@@ -26,6 +26,7 @@ unsigned kernel_verify(void);
 /* R3/R4：外部大脑链路是产品机制，发布镜像同样编入并运行。 */
 #include "../../kernel/include/brainlink.h"
 #include "../../kernel/include/context.h"
+#include "../../kernel/include/endpoint.h"
 
 /* 打印 Q32.32，带三位小数且保留符号（只打整数会把 -0.5 打成「-0」） */
 static void put_fixed(motion_fixed_t v)
@@ -61,6 +62,7 @@ void kernel_main(u64 hartid, u64 dtb)
 
         base_init();
         object_init();
+        kernel_endpoint_init();
 
 	/* 总线发现：与 x86_64 共用 drivers/pci.c，配置空间走 ECAM。
 	 * 无 PCI 的板卡（如 D1）编译期剔除——扫不存在的 ECAM 只会

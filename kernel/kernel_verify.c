@@ -1627,6 +1627,9 @@ static const u8 CODE_U_ENDPOINT[] = {
                 ep3 = kernel_endpoint_create(4, 0, 42);
                 check("C-04b: capacity 1, 16 and 4 are accepted",
                       ep1 > 0 && ep2 > 0 && ep3 > 0);
+                kernel_endpoint_init();
+                check("C-04b: repeated endpoint init preserves active handles",
+                      kernel_endpoint_wait(ep1, 42, out) == DONOS_E_AGAIN);
                 check("C-04b: capacity 0 is refused E_INVAL",
                       kernel_endpoint_create(0, 0, 42) == DONOS_E_INVAL);
                 check("C-04b: capacity 17 exceeds the queue and is refused",

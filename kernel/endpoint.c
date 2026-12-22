@@ -34,9 +34,15 @@ typedef struct {
 } endpoint_slot_t;
 
 static endpoint_slot_t table[KERNEL_ENDPOINT_MAX];
+static bool endpoint_initialized;
+static unsigned scan_cur;
 
 void kernel_endpoint_init(void)
 {
+        /* 启动阶段显式调用一次。重复调用不破坏活动端点、队列或世代；
+         * 这避免 warm reset/测试重入把仍被引用的句柄静默复活。 */
+        if (endpoint_initialized)
+                return;
         for (unsigned i = 0; i < KERNEL_ENDPOINT_MAX; i++) {
                 table[i].used = false;
                 table[i].gen = 0;
@@ -46,6 +52,8 @@ void kernel_endpoint_init(void)
                 table[i].count = 0;
                 table[i].seq = 0;
         }
+        scan_cur = 0;
+        endpoint_initialized = true;
 }
 
 /*
@@ -86,8 +94,6 @@ static endpoint_handle_result_t handle_lookup(uint64_t endpoint,
 
 
 /* scan_hint：create 的扫描起点（轮转而非总是 0，减少表头聚集） */
-static unsigned scan_cur;
-
 static unsigned scan_hint(void)
 {
         scan_cur = (scan_cur + 1) % KERNEL_ENDPOINT_MAX;

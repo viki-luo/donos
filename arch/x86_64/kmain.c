@@ -29,6 +29,7 @@ unsigned kernel_verify(void);
 /* R3/R4：外部大脑链路是产品机制，发布镜像同样编入并运行。 */
 #include "../../kernel/include/brainlink.h"
 #include "../../kernel/include/context.h"
+#include "../../kernel/include/endpoint.h"
 
 /* PIT 频率与每个节拍对应的纳秒数 */
 #define TICK_HZ     100u
@@ -73,6 +74,7 @@ void kernel_main(u32 magic, u32 info)
         /* ---- 1. 基座与物件侧 ---- */
         base_init();
         object_init();
+        kernel_endpoint_init();
 
         /* ---- 2. 平台 ---- */
         arch_puts("\n--- platform ---\n");
