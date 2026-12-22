@@ -39,8 +39,11 @@ static uint8_t *user_stack_buf(int64_t owner, uint64_t va, uint64_t size)
         uint8_t *base;
         uint64_t lo = KERNEL_USER_STACK_VA, hi = KERNEL_USER_STACK_TOP;
 
+        /* ABI §5：用户缓冲指针 8 字节对齐。未对齐即拒绝——当前实现是
+         * 字节拷贝，不会立刻出错，但把未对齐推迟到自然对齐访问处会
+         * 变成更危险的现场。 */
         if (owner == 0 || va < lo || size == 0 || size > 0x1000u ||
-            va > hi - size)
+            va > hi - size || (va & 7u) != 0)
                 return 0;
         base = arch_user_frame((unsigned)kernel_ctx_inspect(c)->priv, 1);
         return base ? base + (va - lo) : 0;
@@ -109,8 +112,9 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                                 msg[k] = src[k];
                         ret = kernel_endpoint_send(
                                 a1, (int64_t)kernel_ctx_current(), msg);
-                        for (k = 0; k < a3; k++)
-                                src[k] = 0;   /* 已消费的输入清零 */
+                        /* 输入缓冲保持原样：失败（含队满/权限/校验拒绝）
+                         * 不清零——发送失败后用户必须还能重试原消息。
+                         * ABI 只要求完整 copy-in 后校验与提交。 */
                 }
                 break;
         case DONOS_SYS_ENDPOINT_WAIT:

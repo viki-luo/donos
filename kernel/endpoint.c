@@ -48,22 +48,40 @@ void kernel_endpoint_init(void)
         }
 }
 
-/* 句柄 → 槽位；校验世代一致性。无效返回 0（0 不是合法槽索引）。 */
-static unsigned handle_lookup(uint64_t endpoint)
+/*
+ * 句柄解析：三种结局各自返回明确的错误码（ABI §6）：
+ *   EP_OK          → 槽位与世代一致；
+ *   EP_INVAL       → 句柄格式非法（0 / 超过 INT64_MAX / 槽索引越界 /
+ *                    世代为 0）；
+ *   EP_DEAD        → 槽位存在但世代不匹配（旧世代句柄 / 已退休槽）。
+ * idx 仅在 EP_OK 时有效；0 不是合法槽索引。
+ */
+typedef enum {
+        EP_OK = 0,
+        EP_INVAL,
+        EP_DEAD,
+} endpoint_handle_result_t;
+
+static endpoint_handle_result_t handle_lookup(uint64_t endpoint,
+                                              int64_t *ret)
 {
         uint64_t gen = endpoint >> 8;
         uint64_t idx = endpoint & 0xFFu;
 
         if (endpoint == 0 || endpoint > (uint64_t)INT64_MAX || gen == 0 ||
-            idx == 0 || idx > KERNEL_ENDPOINT_MAX)
-                return 0;
+            idx == 0 || idx > KERNEL_ENDPOINT_MAX) {
+                *ret = DONOS_E_INVAL;
+                return EP_INVAL;
+        }
         {
                 endpoint_slot_t *e = &table[idx - 1];
 
-                if (!e->used || e->gen != gen)
-                        return 0;
+                if (!e->used || e->gen != gen) {
+                        *ret = DONOS_E_DEAD;
+                        return EP_DEAD;
+                }
         }
-        return (unsigned)idx;
+        return EP_OK;
 }
 
 
@@ -121,12 +139,19 @@ int64_t kernel_endpoint_send(uint64_t endpoint, int64_t sender,
                              const uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES])
 {
         endpoint_slot_t *e;
-        unsigned idx = handle_lookup(endpoint);
+        unsigned idx;
         uint64_t tail, seq;
         donos_message_v1 m;
+        int64_t herr;
 
-        if (!idx)
-                return DONOS_E_INVAL;
+        switch (handle_lookup(endpoint, &herr)) {
+        case EP_OK:
+                break;
+        case EP_INVAL:
+        case EP_DEAD:
+                return herr;    /* 格式非法 E_INVAL / 死世代 E_DEAD */
+        }
+        idx = (unsigned)(endpoint & 0xFFu);
         e = &table[idx - 1];
 
         if (e->owner != sender)
@@ -174,12 +199,19 @@ int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
                              uint8_t out[KERNEL_ENDPOINT_MSG_BYTES])
 {
         endpoint_slot_t *e;
-        unsigned idx = handle_lookup(endpoint);
+        unsigned idx;
         uint64_t head;
         unsigned k;
+        int64_t herr;
 
-        if (!idx)
-                return DONOS_E_INVAL;
+        switch (handle_lookup(endpoint, &herr)) {
+        case EP_OK:
+                break;
+        case EP_INVAL:
+        case EP_DEAD:
+                return herr;
+        }
+        idx = (unsigned)(endpoint & 0xFFu);
         e = &table[idx - 1];
 
         if (e->owner != receiver)

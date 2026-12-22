@@ -9,7 +9,9 @@
 
 #define DONOS_ABI_VERSION 1u
 #define DONOS_ABI_HANDLE_MAX INT64_MAX
-#define DONOS_ABI_QUEUE_MAX 64u
+/* C-04 首版静态端点队列深度上限：4 个端点槽 × 每端点 16 条。ABI 未发布，
+ * 修正草案与实现/文档对齐（原草案 64 从未实现过）。 */
+#define DONOS_ABI_QUEUE_MAX 16u
 #define DONOS_ABI_MESSAGE_OPAQUE 0u
 #define DONOS_ABI_MESSAGE_MOTION 1u
 #define DONOS_ABI_SAMPLE_VALID 1u

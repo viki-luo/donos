@@ -24,6 +24,10 @@
 #define KERNEL_ENDPOINT_QUEUE_MAX 16u   /* per-endpoint queue depth */
 #define KERNEL_ENDPOINT_MSG_BYTES 144u   /* sizeof(donos_message_v1) */
 
+/* 内核实现与公共 ABI 头（DONOS_ABI_QUEUE_MAX）必须一致——防止再次分叉。 */
+_Static_assert(KERNEL_ENDPOINT_QUEUE_MAX == DONOS_ABI_QUEUE_MAX,
+               "endpoint queue depth must match the public ABI");
+
 void kernel_endpoint_init(void);
 
 /* create: capacity 1..16, flags 必须为 0；成功返回世代句柄（>0）。

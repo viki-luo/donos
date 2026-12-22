@@ -17,6 +17,7 @@
 #include "user.h"
 #include "syscall.h"
 #include "syscall_user.h"
+#include "endpoint.h"
 #include "../../include/donos/abi_v1.h"
 #include "../../base/include/base.h"
 #include "../../base/include/object.h"
@@ -1535,6 +1536,147 @@ static const u8 CODE_U_ENDPOINT[] = {
                 check("wait on a nonexistent endpoint is E_INVAL",
                       seen != 0 && seen[4] == (u64)(int64_t)DONOS_E_INVAL);
         }
+
+        /* ---- C-04b. 端点队列语义内核级回归（无需用户上下文） ----
+         * 覆盖评审缺口：容量/flags/owner 校验、队满 E_AGAIN、FIFO 顺序、
+         * 序号递增、死世代 E_DEAD、权限拒绝、发送失败不动输入缓冲。
+         * owner 用假句柄 42（endpoint 表不校验 owner 是否存活上下文），
+         * 用户探针的端点已占用 1 槽，剩余 3 槽恰好够用。
+         * freestanding 无 libc，全部使用显式字节循环（与内核其余部分一致）。 */
+#define EP_SET_MSG(dst, ep, tag) do {                            \
+                donos_message_v1 *m_ = (donos_message_v1 *)(dst);\
+                unsigned i_;                                     \
+                for (i_ = 0; i_ < 12; i_++)                      \
+                        m_->payload[i_] = 0;                     \
+                m_->abi_version = DONOS_ABI_VERSION;             \
+                m_->size_bytes = sizeof(*m_);                    \
+                m_->sequence = 0;                                \
+                m_->source = 0;                                  \
+                m_->destination = (uint64_t)(ep);                \
+                m_->issued_at_ns = 0;                            \
+                m_->kind = DONOS_ABI_MESSAGE_OPAQUE;             \
+                m_->flags = 0;                                   \
+                m_->payload[0] = (uint64_t)(tag);                \
+        } while (0)
+#define EP_COPY(dst, src, n) do {                                \
+                unsigned i_;                                     \
+                for (i_ = 0; i_ < (n); i_++)                     \
+                        ((u8 *)(dst))[i_] =                      \
+                                ((const u8 *)(src))[i_];         \
+        } while (0)
+        {
+                __attribute__((aligned(8))) u8 buf[KERNEL_ENDPOINT_MSG_BYTES];
+                __attribute__((aligned(8))) u8 out[KERNEL_ENDPOINT_MSG_BYTES];
+                __attribute__((aligned(8))) u8 snap[KERNEL_ENDPOINT_MSG_BYTES];
+                int64_t ep1, ep2, ep3;
+                unsigned i;
+                bool intact;
+                int64_t stale;
+
+                /* 合法容量边界：1、16、4 成功；0 与 17 拒绝；flags!=0 拒绝；
+                 * owner==0 拒绝。 */
+                ep1 = kernel_endpoint_create(1, 0, 42);
+                ep2 = kernel_endpoint_create(16, 0, 42);
+                ep3 = kernel_endpoint_create(4, 0, 42);
+                check("C-04b: capacity 1, 16 and 4 are accepted",
+                      ep1 > 0 && ep2 > 0 && ep3 > 0);
+                check("C-04b: capacity 0 is refused E_INVAL",
+                      kernel_endpoint_create(0, 0, 42) == DONOS_E_INVAL);
+                check("C-04b: capacity 17 exceeds the queue and is refused",
+                      kernel_endpoint_create(17, 0, 42) == DONOS_E_INVAL);
+                check("C-04b: nonzero flags are refused",
+                      kernel_endpoint_create(4, 1, 42) == DONOS_E_INVAL);
+                check("C-04b: owner 0 is refused",
+                      kernel_endpoint_create(4, 0, 0) == DONOS_E_INVAL);
+
+                EP_SET_MSG(buf, ep1, 0);
+
+                /* 权限：非创建者发送/等待 → E_PERMISSION。 */
+                check("C-04b: send by a non-creator is E_PERMISSION",
+                      kernel_endpoint_send(ep1, 43, buf) ==
+                              DONOS_E_PERMISSION);
+                check("C-04b: wait by a non-creator is E_PERMISSION",
+                      kernel_endpoint_wait(ep1, 43, out) ==
+                              DONOS_E_PERMISSION);
+
+                /* 死世代句柄：gen+1 → E_DEAD；格式非法 → E_INVAL。 */
+                stale = ((int64_t)(uint64_t)(ep1 >> 8) + 1) << 8
+                        | (int64_t)(uint64_t)(ep1 & 0xFFu);
+                check("C-04b: stale generation handle is E_DEAD",
+                      kernel_endpoint_send((uint64_t)stale, 42, buf) ==
+                              DONOS_E_DEAD);
+                check("C-04b: wait on stale generation is E_DEAD",
+                      kernel_endpoint_wait((uint64_t)stale, 42, out) ==
+                              DONOS_E_DEAD);
+                check("C-04b: endpoint 0 is E_INVAL",
+                      kernel_endpoint_send(0, 42, buf) == DONOS_E_INVAL);
+
+                /* 队满：capacity=1 的 ep1 入队 1 条后，第 2 条 E_AGAIN；
+                 * 且不推进序号、不覆盖。 */
+                check("C-04b: first send on ep1 succeeds",
+                      kernel_endpoint_send(ep1, 42, buf) == 0);
+                check("C-04b: second send on full queue is E_AGAIN",
+                      kernel_endpoint_send(ep1, 42, buf) == DONOS_E_AGAIN);
+                check("C-04b: queue still full after refusal (E_AGAIN again)",
+                      kernel_endpoint_send(ep1, 42, buf) == DONOS_E_AGAIN);
+                /* 出队：序号回填 1。 */
+                check("C-04b: dequeue returns the message",
+                      kernel_endpoint_wait(ep1, 42, out) == 0);
+                check("C-04b: sequence backfilled as 1 on dequeue",
+                      ((const donos_message_v1 *)out)->sequence == 1 &&
+                      ((const donos_message_v1 *)out)->source == 42);
+                check("C-04b: queue empty after dequeue is E_AGAIN",
+                      kernel_endpoint_wait(ep1, 42, out) == DONOS_E_AGAIN);
+
+                /* FIFO 顺序与序号递增：ep3 capacity=4，入队两条不同载荷，
+                 * 出队顺序保持，序号 1、2。 */
+                EP_SET_MSG(buf, ep3, 0);
+                check("C-04b: ep3 first message enqueued",
+                      kernel_endpoint_send(ep3, 42, buf) == 0);
+                EP_SET_MSG(buf, ep3, 0x1122334455667788ULL);
+                check("C-04b: ep3 second message enqueued",
+                      kernel_endpoint_send(ep3, 42, buf) == 0);
+                check("C-04b: FIFO first dequeue is the first message",
+                      kernel_endpoint_wait(ep3, 42, out) == 0 &&
+                      ((const donos_message_v1 *)out)->payload[0] == 0);
+                check("C-04b: FIFO first sequence is 1",
+                      ((const donos_message_v1 *)out)->sequence == 1);
+                check("C-04b: FIFO second dequeue is the second message",
+                      kernel_endpoint_wait(ep3, 42, out) == 0 &&
+                      ((const donos_message_v1 *)out)->payload[0] ==
+                              0x1122334455667788ULL);
+                check("C-04b: FIFO second sequence is 2",
+                      ((const donos_message_v1 *)out)->sequence == 2);
+                check("C-04b: FIFO drained is E_AGAIN",
+                      kernel_endpoint_wait(ep3, 42, out) == DONOS_E_AGAIN);
+
+                /* 输入缓冲不变性：快照必须在改动缓冲之后拍——被拒绝的
+                 * 发送不得改动调用方缓冲；合法发送同样不动输入（copy-in
+                 * 语义）。 */
+                EP_SET_MSG(buf, ep3, 0x77777777ULL);
+                ((donos_message_v1 *)buf)->abi_version = 99;
+                EP_COPY(snap, buf, sizeof(buf));
+                check("C-04b: invalid version is refused E_INVAL",
+                      kernel_endpoint_send(ep3, 42, buf) == DONOS_E_INVAL);
+                intact = true;
+                for (i = 0; i < sizeof(buf); i++)
+                        if (((const u8 *)buf)[i] != ((const u8 *)snap)[i])
+                                intact = false;
+                check("C-04b: refused send leaves the input buffer untouched",
+                      intact);
+                ((donos_message_v1 *)buf)->abi_version = DONOS_ABI_VERSION;
+                EP_COPY(snap, buf, sizeof(buf));
+                check("C-04b: valid send succeeds on the restored buffer",
+                      kernel_endpoint_send(ep3, 42, buf) == 0);
+                intact = true;
+                for (i = 0; i < sizeof(buf); i++)
+                        if (((const u8 *)buf)[i] != ((const u8 *)snap)[i])
+                                intact = false;
+                check("C-04b: accepted send also leaves the input buffer intact",
+                      intact);
+        }
+#undef EP_SET_MSG
+#undef EP_COPY
 
         /* ---- P2-3b. 协议忙碌拒绝与显式取消（复用 brainlink 直喂） ---- */
         {
