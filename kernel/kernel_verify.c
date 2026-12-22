@@ -18,6 +18,7 @@
 #include "syscall.h"
 #include "syscall_user.h"
 #include "endpoint.h"
+#include "user_copy.h"
 #include "time.h"
 #include "../../include/donos/abi_v1.h"
 #include "../../base/include/base.h"
@@ -842,6 +843,43 @@ unsigned kernel_verify(void)
                                             KERNEL_USER_STACK_TOP,
                                             ustack[2], sizeof ustack[2]);
                 check("three user contexts share one kernel table", u1 && u2 && u3);
+
+                {
+                        __attribute__((aligned(8))) u8 copyprobe[144];
+                        unsigned j;
+
+                        for (j = 0; j < sizeof(copyprobe); j++)
+                                copyprobe[j] = (u8)(j ^ 0x5Au);
+                        check("user copy accepts an aligned stack range",
+                              kernel_user_range_check(
+                                      u1, KERNEL_USER_STACK_VA,
+                                      sizeof(copyprobe),
+                                      KERNEL_USER_ACCESS_READ |
+                                              KERNEL_USER_ACCESS_WRITE));
+                        check("kernel copyin reads the user stack page",
+                              kernel_copyin(u1, copyprobe,
+                                            KERNEL_USER_STACK_VA,
+                                            sizeof(copyprobe)));
+                        check("kernel copyout writes the user stack page",
+                              kernel_copyout(u1, KERNEL_USER_STACK_VA,
+                                             copyprobe, sizeof(copyprobe)));
+                        check("user code page is not writable through copyout",
+                              !kernel_user_range_check(
+                                      u1, KERNEL_USER_CODE_VA,
+                                      sizeof(copyprobe),
+                                      KERNEL_USER_ACCESS_WRITE) &&
+                              !kernel_copyout(u1, KERNEL_USER_CODE_VA,
+                                              copyprobe, sizeof(copyprobe)));
+                        check("unaligned user range is refused",
+                              !kernel_user_range_check(
+                                      u1, KERNEL_USER_STACK_VA + 1,
+                                      sizeof(copyprobe),
+                                      KERNEL_USER_ACCESS_READ));
+                        check("user range overflow is refused",
+                              !kernel_user_range_check(
+                                      u1, UINT64_MAX - 7u, 16u,
+                                      KERNEL_USER_ACCESS_READ));
+                }
 
                 {
                         void *code;

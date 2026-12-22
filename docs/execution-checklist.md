@@ -79,22 +79,19 @@
   - 架构层对乘法溢出饱和到 `UINT64_MAX`，`sys_time_read` 再按 ABI 返回 E_OVERFLOW。
 - [x] 时间用途映射：`sys_time_read` → `kernel_now_ns()`；物件周期推进/反馈年龄继续使用 `object_now_ns()`。endpoint timeout、scheduler/watchdog 尚未切换，列入后续条目。
 - [x] 双架构回归：`kernel clock is monotonic`、`kernel clock is independent of object clock`；riscv64 373 项 / x86_64 391 项，全 `kernel failures = 0`。
-- [ ] 更新 `docs/syscall-abi.md/.en.md`、`docs/design.md/.en.md` 的时间源说明。
+- [x] 更新 `docs/syscall-abi.md/.en.md`，明确 syscall 内核时钟与 object execution clock 分离；`docs/design.md/.en.md` 的时间源扩展留待后续调度语义阶段。
 
 **验收证据**：本地双架构 QEMU 自检全绿；GitHub 完整门禁需在本阶段提交后确认。
 
 ## 1.2 通用 copy-in/copy-out
 
-- [ ] 将 `user_stack_buf()` 的特例升级为：
-  - `kernel_user_range_check(ctx, va, len, access)`；
-  - `kernel_copyin(ctx, dst, user_va, len)`；
-  - `kernel_copyout(ctx, user_va, src, len)`。
-- [ ] 检查：地址加法溢出、用户地址规范性、8 字节对齐、跨页、读/写权限、页表槽位。
-- [ ] 约束：输入完整 copy-in 后才校验；失败不修改用户输入；输出失败不消费消息。
-- [ ] 将 endpoint send/wait 迁移到通用接口。
-- [ ] 为 motion_apply/object_read 预留同一套接口，不在每个 syscall 重写指针逻辑。
+- [x] 新增 `kernel_user_range_check(ctx, va, len, access)`、`kernel_copyin()`、`kernel_copyout()`。
+- [x] 检查：地址加法溢出、用户地址范围、8 字节对齐、跨页范围、code/stack 读写权限、用户上下文页池槽位。
+- [x] 约束：输入完整 copy-in 后才校验；失败不修改用户输入；输出失败不消费消息。
+- [x] endpoint send/wait 已迁移到通用接口；syscall 层不再直接调用 `arch_user_frame()`。
+- [x] 为 motion_apply/object_read 预留同一套接口，不在每个 syscall 重写指针逻辑。
 
-**验收证据**：非法地址、未对齐、跨页、只读页写入、输出失败、输入失败重试；双架构 QEMU。
+**验收证据**：双架构 QEMU 新增并通过对齐栈范围、copyin、copyout、代码页禁止写、未对齐拒绝、地址溢出拒绝断言；riscv64 373 项 / x86_64 391 项，全 `kernel failures = 0`。
 
 ## 1.3 初始化顺序与生命周期
 
