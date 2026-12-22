@@ -31,7 +31,9 @@ sys_yield (6) semantics: the call saves the complete user machine state and hand
 | 5 | sys_endpoint_wait | endpoint, output_ptr, output_size, timeout_ns | 0 |
 | 6 | sys_yield | none | 0 |
 | 7 | sys_exit | status | never returns |
-| 8 | sys_time_read | none | monotonic ns (<=INT64_MAX) |
+| 8 | sys_time_read | none | kernel monotonic ns (<=INT64_MAX) |
+
+`sys_time_read` uses the architecture-backed kernel monotonic clock, separate from the object execution clock: x86_64 currently derives it from the 100 Hz PIT tick, while riscv64 uses the time CSR. `object_now_ns()` remains the object-period/feedback timeline and must not be used as the syscall timeout or kernel scheduler clock.
 
 endpoint_* (C-04 first version): a 4-slot endpoint table, generational handles (never reused), a per-endpoint FIFO (capacity 1..16; a full queue returns E_AGAIN without overwrite). input_ptr/output_ptr are 144-byte message buffers in the user stack page; the kernel validates them through the user-page alias (VA range check plus pool address translation and **8-byte alignment** — an unaligned pointer is refused with E_INVAL). On successful enqueue the kernel backfills the message's source=sender and the per-endpoint increasing sequence (starting at 1). First-version authority: only the creator may read and write. wait performs a single queue check, E_AGAIN when empty; blocking/timeout cooperation is a later mechanism and this version never sleeps. A stale-generation handle (retired slot or generation mismatch) returns **E_DEAD**; a malformed handle returns E_INVAL; a refused send (full queue / permission / validation) never clears the caller's input buffer.
 

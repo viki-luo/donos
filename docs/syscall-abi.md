@@ -31,7 +31,9 @@ sys_yield（6）的语义：调用后完整用户现场被保存，控制权立�
 | 5 | sys_endpoint_wait | endpoint, output_ptr, output_size, timeout_ns | 0 |
 | 6 | sys_yield | 无 | 0 |
 | 7 | sys_exit | status | 不返回 |
-| 8 | sys_time_read | 无 | 单调纳秒（<=INT64_MAX） |
+| 8 | sys_time_read | 无 | 内核单调纳秒（<=INT64_MAX） |
+
+`sys_time_read` 使用架构单调内核时钟，与物件执行时钟分离：x86_64 当前以 PIT 100Hz tick 换算纳秒，riscv64 使用 time CSR。`object_now_ns()` 仅服务物件周期推进与反馈时间轴，不能作为 syscall 超时或内核调度时钟。
 
 endpoint（C-04 首版）：端点表 4 个槽、世代句柄（不复用）、每端点 FIFO（容量 1..16，队满 E_AGAIN 不覆盖）。`input_ptr`/`output_ptr` 为栈页内 144 字节消息缓冲，内核经用户页别名校验（VA 范围检查 + 池地址换算 + **8 字节对齐**，未对齐 E_INVAL）。入队成功时内核回填消息的 `source=sender` 与每端点递增 `sequence`（从 1 开始）。权限首版：仅创建者可读可写。wait 为单次队列检查，队空 E_AGAIN；阻塞/超时协作语义属后续机制，本版不睡眠。死世代句柄（槽位退休或世代不匹配）返回 **E_DEAD**；格式非法的句柄返回 E_INVAL；发送失败（含队满/权限/校验拒绝）不得清空调用方输入缓冲。
 
