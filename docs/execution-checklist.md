@@ -3,8 +3,8 @@
 > 这是一份可持续更新的工程清单。每完成一个条目，必须填写提交号、验证命令/CI run、结果和剩余风险；没有证据不得把 `~` 改成 `x`。
 >
 > 最后更新：2026-12-23  
-> 当前基线：`8616af4`  
-> 当前状态：QEMU 软件路线双架构 CI 绿（Build run 51238729690 / QEMU run 51238729581，零注解）；C-04 WAITING park/wake 已合入（`130f9dc`）；真机路线冻结。
+> 当前基线：`99cdbe6`  
+> 当前状态：QEMU 软件路线双架构 CI 绿（Build run 51270920786 / QEMU run 51270921004，零注解）；C-04 第二阶段全部回归闭合（C-04c/d/e/f，`be2cee1`）；真机路线冻结。
 
 ## 状态标记
 
@@ -52,11 +52,11 @@
 
 ## 0.2 当前门禁证据
 
-- [x] HEAD `8616af4` 工作树干净。
-- [x] GitHub Build workflow run 51238729690：success。
-- [x] GitHub QEMU self-test workflow run 51238729581：success，零注解（含 check-slim 发布镜像尺寸门禁）。
-- [x] 本地双架构 QEMU：C-04c 空端点 timeout→E_TIMEOUT、C-04d send 唤醒→返回 0，全 `kernel failures = 0`。
-- [x] 发布镜像尺寸预算：按实测值 + 余量记录在 `tools/size.sh`（release x86 load 256 KiB，CI 实测 258,068；selftest x86 396 KiB / rv 316 KiB）。
+- [x] HEAD `99cdbe6` 工作树干净。
+- [x] GitHub Build workflow run 51270920786：success。
+- [x] GitHub QEMU self-test workflow run 51270921004：success，零注解（full-gate 含 check-slim 发布镜像与自检尺寸门禁）。
+- [x] 本地双架构 QEMU：C-04c timeout→E_TIMEOUT、C-04d send 唤醒→0、C-04e 两 waiter 只唤醒一个、C-04f 端点消失→E_DEAD，全 `kernel failures = 0`。
+- [x] 尺寸预算：按实测值 + 余量记录在 `tools/size.sh`（release x86 load 256 KiB，CI 实测 258,068；selftest x86 412 KiB / rv 330 KiB，本地 clang 23 实测 413,716 / 334,008）。
 
 ## 0.3 当前已知限制
 
@@ -64,7 +64,7 @@
 - [!] 物理 UART 时序、复位、断线、重连未验证。
 - [!] 宿主端 CANCEL 在 icount 下三次失败后撤下；取消语义仅由内核自检确定性覆盖。
 - [!] QEMU 对 CPL3 `popfq` 设置 IOPL 静默屏蔽而不是硬件预期的 #GP；已移入真机核查清单。
-- [!] C-04 首版只有 4 个端点槽、每端点 16 条 FIFO；跨上下文权限、capability 撤销尚未实现；两个 waiter 只唤醒一个、endpoint 撤销语义尚未回归（见 2.3）。
+- [!] C-04 首版只有 4 个端点槽、每端点 16 条 FIFO；跨上下文权限、capability 撤销尚未实现；同一端点上两个 waiter 的并发等待与真实撤销 API 属第 3 优先级 capability 阶段（2.3 已按当前权限模型闭合）。
 
 ---
 
@@ -299,5 +299,6 @@ make check-single-core
 # 9. 变更日志
 
 ```text
-2026-12-23 | 2.1/2.2/2.3 C-04 WAITING park/wake | ~→x（本地双架构 QEMU + CI 双绿） | 130f9dc + 8616af4 | Build run 51238729690 / QEMU run 51238729581（零注解） | 仍缺两个 waiter 只唤醒一个、endpoint 撤销语义回归（2.3 保留）
+2026-12-23 | 2.3 两个 waiter / endpoint 消失 | [ ]→[x]（C-04e/C-04f 本地双架构全绿 + CI 双绿） | be2cee1 + 99cdbe6 | Build run 51270920786 / QEMU run 51270921004（零注解）；本地 12+5 断言、kernel failures = 0 | 同一端点两个 waiter 与真实撤销 API 属 capability 阶段
+2026-12-23 | 2.1/2.2/2.3 C-04 WAITING park/wake | ~→x（本地双架构 QEMU + CI 双绿） | 130f9dc + 8616af4 | Build run 51238729690 / QEMU run 51238729581（零注解） | 当时仍缺两个 waiter 与撤销语义（已由 C-04e/C-04f 闭合）
 ```
