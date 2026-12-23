@@ -2,9 +2,9 @@
 
 > 这是一份可持续更新的工程清单。每完成一个条目，必须填写提交号、验证命令/CI run、结果和剩余风险；没有证据不得把 `~` 改成 `x`。
 >
-> 最后更新：2026-12-22  
-> 当前基线：`6f4f773`  
-> 当前状态：QEMU 软件路线双架构 CI 绿；真机路线冻结；C-04 第二阶段尚未开始。
+> 最后更新：2026-12-23  
+> 当前基线：`8616af4`  
+> 当前状态：QEMU 软件路线双架构 CI 绿（Build run 51238729690 / QEMU run 51238729581，零注解）；C-04 WAITING park/wake 已合入（`130f9dc`）；真机路线冻结。
 
 ## 状态标记
 
@@ -48,14 +48,15 @@
 - [x] 纯软件项 3：RFLAGS/sstatus 特权位核查（`36d84dd`）。
 - [x] 纯软件项 4：C-04 最小端点机制（`a732cd2`、`b2b4a27`）。
 - [x] C-04 评审修复：输入缓冲不变性、公共 ABI 队列上限统一为 16、8 字节指针对齐、死世代返回 E_DEAD、C-04b 端点边界回归（`c6e88cf`）。
+- [x] C-04 第二阶段：WAITING park/wake 阻塞 wait——状态与等待记录、消息优先于到期、copyout 失败不消费、park/wake 寄存器槽语义、C-04c/C-04d 探针（`130f9dc`）。
 
 ## 0.2 当前门禁证据
 
-- [x] HEAD `c6e88cf` 工作树干净。
-- [x] GitHub Build workflow run 90：success。
-- [x] GitHub QEMU self-test workflow run 90：success。
-- [x] 本地/CI 端点新增断言：riscv64 373 项、x86_64 391 项，全 `failures = 0`。
-- [x] 发布镜像尺寸预算：按实测值 + 余量记录在 `tools/size.sh`。
+- [x] HEAD `8616af4` 工作树干净。
+- [x] GitHub Build workflow run 51238729690：success。
+- [x] GitHub QEMU self-test workflow run 51238729581：success，零注解（含 check-slim 发布镜像尺寸门禁）。
+- [x] 本地双架构 QEMU：C-04c 空端点 timeout→E_TIMEOUT、C-04d send 唤醒→返回 0，全 `kernel failures = 0`。
+- [x] 发布镜像尺寸预算：按实测值 + 余量记录在 `tools/size.sh`（release x86 load 256 KiB，CI 实测 258,068；selftest x86 396 KiB / rv 316 KiB）。
 
 ## 0.3 当前已知限制
 
@@ -63,7 +64,7 @@
 - [!] 物理 UART 时序、复位、断线、重连未验证。
 - [!] 宿主端 CANCEL 在 icount 下三次失败后撤下；取消语义仅由内核自检确定性覆盖。
 - [!] QEMU 对 CPL3 `popfq` 设置 IOPL 静默屏蔽而不是硬件预期的 #GP；已移入真机核查清单。
-- [!] C-04 首版只有 4 个端点槽、每端点 16 条 FIFO；阻塞 wait、跨上下文权限、capability 撤销尚未实现。
+- [!] C-04 首版只有 4 个端点槽、每端点 16 条 FIFO；跨上下文权限、capability 撤销尚未实现；两个 waiter 只唤醒一个、endpoint 撤销语义尚未回归（见 2.3）。
 
 ---
 
@@ -122,8 +123,8 @@ WAITING
   └─ endpoint revoked/invalid → READY with error
 ```
 
-- [ ] 上下文保存：`wait_endpoint`、`wait_deadline_ns`、`wait_output`、`wait_result`、`wait_reason`。
-- [ ] 调度器只调度 READY；WAITING 不消耗时间片、不触发 watchdog 误杀。
+- [x] 上下文保存：`wait_endpoint`、`wait_deadline_ns`、`wait_output_va`、`wait_output_size`（实现以输出 VA+长度成对保存，结果写入 `preempt[]` 返回寄存器槽，不设 `wait_result`/`wait_reason` 字段——与 2.2 最后一条一致）。
+- [x] 调度器只调度 READY；WAITING 不消耗时间片、不触发 watchdog 误杀（rotate 只挑 READY+PREEMPTABLE；user_tick/watchdog 只作用于 RUNNING 的当前上下文；C-04c/C-04d 跨多 tick 等待正常返回佐证）。
 
 ## 2.2 实现 park/wake
 
@@ -146,7 +147,7 @@ WAITING
 - [x] wait context 被时间片切出后能恢复到 ecall/int 之后，而不是重复 syscall。
 - [x] 双架构寄存器保持回归仍全绿。
 
-**验收证据**：C-04c/C-04d 双架构 QEMU 全绿；完整 CI 门禁待本提交确认；当前仍缺两个 waiter 和撤销语义测试。
+**验收证据**：C-04c/C-04d 双架构 QEMU 全绿（本地 + CI run 51238729581，零注解）；当前仍缺两个 waiter 只唤醒一个、endpoint 撤销语义回归。
 
 ---
 
@@ -293,4 +294,10 @@ make check-single-core
 6. capability SEND/RECEIVE/OWN/DELEGATE
 7. 发布门禁与尺寸复核
 8. 解除硬件冻结后再做 UART → timer → PLIC → I²C → PWM → 电机
+```
+
+# 9. 变更日志
+
+```text
+2026-12-23 | 2.1/2.2/2.3 C-04 WAITING park/wake | ~→x（本地双架构 QEMU + CI 双绿） | 130f9dc + 8616af4 | Build run 51238729690 / QEMU run 51238729581（零注解） | 仍缺两个 waiter 只唤醒一个、endpoint 撤销语义回归（2.3 保留）
 ```
