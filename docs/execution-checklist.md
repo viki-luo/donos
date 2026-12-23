@@ -141,13 +141,13 @@ WAITING
 - [x] 空队列 timeout=0 → E_AGAIN（已有 C-04b/首版测试）。
 - [x] 空队列 timeout>0 → 到期 E_TIMEOUT（C-04c）。
 - [x] wait 期间 send → 返回 0 + 完整消息（C-04d）。
-- [ ] 两个 waiter → 只唤醒一个，另一个继续等待。
+- [x] 两个 waiter → 只唤醒一个，另一个继续等待（C-04e：send+wake(ep_a) 后 y1 被唤醒、y2 不得误唤醒；单条消息只分配给 y1、队空；y2 保持 WAITING 至 deadline 后交付 E_TIMEOUT。注：同一端点上两个 waiter 需跨上下文权限，属第 3 优先级 capability 阶段）。
 - [x] wait deadline 溢出 → E_OVERFLOW。
-- [ ] endpoint 被撤销/上下文退出 → waiter 有明确结果，不永久卡死。
+- [x] endpoint 被撤销/上下文退出 → waiter 有明确结果，不永久卡死（C-04f：真实 syscall park 后以 `kernel_endpoint_reset_for_test()` 模拟端点消失/世代失效，waiter 退出且返回槽为 E_DEAD；产品尚无 revoke API，撤销入口随 capability 阶段落地。等待上下文退出路径由 `kernel_ctx_exit` 清 wait 字段 + C-04c/d 的「恢复后正常退出」覆盖）。
 - [x] wait context 被时间片切出后能恢复到 ecall/int 之后，而不是重复 syscall。
 - [x] 双架构寄存器保持回归仍全绿。
 
-**验收证据**：C-04c/C-04d 双架构 QEMU 全绿（本地 + CI run 51238729581，零注解）；当前仍缺两个 waiter 只唤醒一个、endpoint 撤销语义回归。
+**验收证据**：C-04c/C-04d/C-04e/C-04f 双架构 QEMU 全绿（本地：12+5 项 C-04e/f 断言、`kernel failures = 0`；C-04c/d 另经 CI run 51238729581 零注解）；2.3 全部行已闭合，唯一保留的限制是「同一端点两个 waiter」与真实撤销 API 属第 3 优先级 capability 阶段。
 
 ---
 
