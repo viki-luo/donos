@@ -54,7 +54,11 @@ else
         # C-04 端点机制在发布镜像同样编入（4 槽 × 16 条 × 144 B FIFO +
         # 几条断言）而非测试代码，按实测再上调：x86 load 253,972 / static
         # 217,088；rv load 176,144 / static 210,944。
-        X86_LOAD_MAX=$((252 * 1024))
+        # C-04 WAITING park/wake 同样是产品机制（context 状态/等待字段 +
+        # endpoint ready/peek/consume + 双架构 syscall/trap 接线）编入发布
+        # 镜像，x86 load 实测 258,068，仅超 252 KiB 预算 20 字节，按页对齐
+        # 上调到 256 KiB 并保留余量。rv release 未超预算，不动。
+        X86_LOAD_MAX=$((256 * 1024))
         X86_STATIC_MAX=$((216 * 1024))
         X86_STACK_MAX=$((64 * 1024))
         RV_LOAD_MAX=$((176 * 1024))
