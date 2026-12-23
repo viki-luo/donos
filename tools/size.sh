@@ -30,14 +30,14 @@ if [ "$SELFTEST" = "1" ]; then
         # 预算按页对齐上调，仍保留余量捕捉意外膨胀。
         # 注意：两个引导路径都把 .bss 并进文件承载的 .data（x86 PVH 只
         # 映射 FileSiz>0 的段），用户帧池因此计入 load/static_ram 口径。
-        # C-04 端点机制（kernel/endpoint.c，4 槽 × 16 条 × 144 B 的静态
-        # FIFO + 探针与断言）按实测再上调：x86 load 397,332 / static
-        # 270,336；rv load 313,648 / static 258,192。预算按页对齐上调，
-        # 仍保留余量捕捉意外膨胀。
-        X86_LOAD_MAX=$((392 * 1024))
+        # C-04 endpoint wait park/wake（context state + dual-arch syscall/trap
+        # wiring + C-04c/d probes）按 CI 实测再上调：x86 load 401,428 /
+        # static 266,240；rv load 321,696 / static 262,144。预算按页对齐
+        # 上调，仍保留余量捕捉意外膨胀。
+        X86_LOAD_MAX=$((396 * 1024))
         X86_STATIC_MAX=$((268 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((312 * 1024))
+        RV_LOAD_MAX=$((316 * 1024))
         RV_STATIC_MAX=$((256 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR="selftest"
