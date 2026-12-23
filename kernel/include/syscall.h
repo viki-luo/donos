@@ -26,6 +26,8 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5,
                                 uint64_t a6);
 
+#define DONOS_E_BLOCKED ((int64_t)-100)
+
 /* 自检用：最近一次调用的编号与返回码。 */
 typedef struct {
         uint64_t last_nr;

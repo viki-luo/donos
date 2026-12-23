@@ -283,6 +283,13 @@ u64 trap_dispatch(u64 scause, u64 sepc, u64 stval, u64 *frame)
                         frame[11],                 /* a3 = x13: +88  */
                         frame[12],                 /* a4 = x14: +96  */
                         frame[13]);                /* a5 = x15: +104 */
+                if (ret == DONOS_E_BLOCKED) {
+                        __asm__ volatile("csrw sepc, %0" ::
+                                         "r"(sepc + 4) : "memory");
+                        if (kernel_ctx_wait_park(frame))
+                                return sepc + 4;
+                        ret = DONOS_E_INVAL;
+                }
                 frame[8] = (u64)ret;               /* 写回 a0 */
 
                 /*

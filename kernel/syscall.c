@@ -92,6 +92,8 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                                 break;
                         }
                         ret = kernel_endpoint_send(a1, (int64_t)ctx, msg);
+                        if (ret == 0)
+                                kernel_ctx_wake_endpoint(a1);
                         /* kernel_copyin is transactional from the user's view:
                          * the input buffer is never modified, including refusal. */
                 }
@@ -113,6 +115,28 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                         ret = kernel_endpoint_wait(a1, (int64_t)ctx, msg);
                         if (ret == 0 && !kernel_copyout(ctx, a2, msg, a3))
                                 ret = DONOS_E_INVAL;
+                        if (ret == DONOS_E_AGAIN && a4 != 0) {
+                                uint64_t now = kernel_now_ns();
+                                uint64_t deadline;
+                                int64_t ready;
+
+                                if (now > UINT64_MAX - a4) {
+                                        ret = DONOS_E_OVERFLOW;
+                                        break;
+                                }
+                                deadline = now + a4;
+                                ready = kernel_endpoint_ready(a1, (int64_t)ctx);
+                                if (ready != 0) {
+                                        ret = ready < 0 ? ready : DONOS_E_AGAIN;
+                                        break;
+                                }
+                                if (!kernel_ctx_wait_prepare(a1, a2, a3,
+                                                             deadline)) {
+                                        ret = DONOS_E_INVAL;
+                                        break;
+                                }
+                                ret = DONOS_E_BLOCKED;
+                        }
                 }
                 break;
         case DONOS_SYS_MOTION_APPLY:
@@ -130,5 +154,3 @@ int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
         stats.last_ret = ret;
         return ret;
 }
-
-

@@ -1728,6 +1728,117 @@ static const u8 CODE_U_ENDPOINT[] = {
 #undef EP_SET_MSG
 #undef EP_COPY
 
+#if defined(__x86_64__)
+static const u8 CODE_U_ENDPOINT_TIMEOUT[] = {
+        0xBF,0x01,0x00,0x00,0x00,0x31,0xF6,0xB8,0x03,0x00,0x00,0x00,0xCD,0x80,
+        0x49,0x89,0xC5,0x48,0x89,0x04,0x25,0x00,0x10,0x40,0x00,0x4C,0x89,0xEF,
+        0xBE,0x00,0x18,0x40,0x00,0xBA,0x90,0x00,0x00,0x00,0xB9,0x80,0x96,0x98,0x00,
+        0xB8,0x05,0x00,0x00,0x00,0xCD,0x80,0x48,0x89,0x04,0x25,0x08,0x10,0x40,0x00,
+        0x31,0xFF,0xB8,0x07,0x00,0x00,0x00,0xCD,0x80
+};
+#elif defined(__riscv)
+static const u8 CODE_U_ENDPOINT_TIMEOUT[] = {
+        0x13,0x05,0x10,0x00,0x93,0x05,0x00,0x00,0x93,0x08,0x30,0x00,0x73,0x00,0x00,0x00,
+        0x13,0x04,0x05,0x00,0x93,0x02,0x10,0x40,0x93,0x92,0xC2,0x00,0x23,0xB0,0x82,0x00,
+        0x13,0x05,0x04,0x00,0x93,0x05,0x10,0x40,0x93,0x95,0xC5,0x00,0x13,0x03,0x10,0x00,
+        0x13,0x13,0xB3,0x00,0xB3,0x85,0x65,0x00,0x13,0x06,0x00,0x09,0xB7,0x96,0x98,0x00,
+        0x93,0x86,0x06,0x68,0x93,0x08,0x50,0x00,0x73,0x00,0x00,0x00,0x23,0xB4,0xA2,0x00,
+        0x13,0x05,0x00,0x00,0x93,0x08,0x70,0x00,0x73,0x00,0x00,0x00
+};
+#endif
+
+        /* ---- C-04c: empty endpoint wait parks and returns E_TIMEOUT ---- */
+        kernel_endpoint_reset_for_test();
+        {
+                kernel_ctx_t y = kernel_ctx_create_user(
+                        KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                        ustack_life, sizeof ustack_life);
+                kernel_context_t *yc = y ? kernel_ctx_inspect(y) : 0;
+                void *code = yc ? arch_user_frame((unsigned)yc->priv, 0) : 0;
+                unsigned k;
+                int st = -256, ustat = -256;
+
+                for (k = 0; code && k < sizeof CODE_U_ENDPOINT_TIMEOUT; k++)
+                        ((u8 *)code)[k] = CODE_U_ENDPOINT_TIMEOUT[k];
+                check("C-04c: timeout probe context created",
+                      y != 0 && kernel_ctx_make_preemptable(y));
+                kernel_ctx_switch(y);
+                for (k = 0; k < 400 && kernel_ctx_alive(y); k++) {
+                        kernel_ctx_rotate();
+                        if (kernel_ctx_alive(y)) {
+#if defined(__x86_64__)
+                                __asm__ volatile("hlt");
+#elif defined(__riscv)
+                                __asm__ volatile("wfi");
+#endif
+                        }
+                }
+                st = (!kernel_ctx_alive(y) && kernel_ctx_exit_status(y, &ustat))
+                        ? ustat : -256;
+                check("C-04c: empty endpoint wait exits normally", st == 0);
+#if defined(__riscv)
+                check("C-04c: empty endpoint wait returns E_TIMEOUT",
+                      yc != 0 && yc->preempt[8] ==
+                              (u64)(int64_t)DONOS_E_TIMEOUT);
+#elif defined(__x86_64__)
+                check("C-04c: empty endpoint wait returns E_TIMEOUT",
+                      yc != 0 && yc->preempt[0] ==
+                              (u64)(int64_t)DONOS_E_TIMEOUT);
+#endif
+        }
+
+        /* ---- C-04d: parked wait wakes when the owner sends a message ---- */
+        kernel_endpoint_reset_for_test();
+        {
+                kernel_ctx_t y = kernel_ctx_create_user(
+                        KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                        ustack_life, sizeof ustack_life);
+                kernel_context_t *yc = y ? kernel_ctx_inspect(y) : 0;
+                void *code = yc ? arch_user_frame((unsigned)yc->priv, 0) : 0;
+                u64 *seen = yc ? (u64 *)arch_user_frame((unsigned)yc->priv, 1) : 0;
+                uint8_t raw[KERNEL_ENDPOINT_MSG_BYTES];
+                donos_message_v1 msg;
+                unsigned k;
+                int st = -256, ustat = -256;
+                int64_t ep = 0;
+
+                for (k = 0; code && k < sizeof CODE_U_ENDPOINT_TIMEOUT; k++)
+                        ((u8 *)code)[k] = CODE_U_ENDPOINT_TIMEOUT[k];
+                check("C-04d: wake probe context created",
+                      y != 0 && kernel_ctx_make_preemptable(y));
+                kernel_ctx_switch(y);
+                ep = seen ? (int64_t)seen[0] : 0;
+                msg.abi_version = DONOS_ABI_VERSION;
+                msg.size_bytes = sizeof(msg);
+                msg.sequence = 0;
+                msg.source = 0;
+                msg.destination = (uint64_t)ep;
+                msg.issued_at_ns = 0;
+                msg.kind = DONOS_ABI_MESSAGE_OPAQUE;
+                msg.flags = 0;
+                for (k = 0; k < 12; k++)
+                        msg.payload[k] = 0;
+                msg.payload[0] = 0xC04DULL;
+                for (k = 0; k < sizeof(msg); k++)
+                        raw[k] = ((const uint8_t *)&msg)[k];
+                check("C-04d: owner send wakes a parked waiter",
+                      ep > 0 && kernel_endpoint_send((uint64_t)ep,
+                                                     (int64_t)y, raw) == 0);
+                kernel_ctx_wake_endpoint((uint64_t)ep);
+                for (k = 0; k < 32 && kernel_ctx_alive(y); k++)
+                        kernel_ctx_rotate();
+                st = (!kernel_ctx_alive(y) && kernel_ctx_exit_status(y, &ustat))
+                        ? ustat : -256;
+                check("C-04d: woken waiter exits normally", st == 0);
+#if defined(__riscv)
+                check("C-04d: woken waiter receives success", yc != 0 &&
+                      yc->preempt[8] == 0);
+#elif defined(__x86_64__)
+                check("C-04d: woken waiter receives success", yc != 0 &&
+                      yc->preempt[0] == 0);
+#endif
+        }
+
         /* ---- P2-3b. 协议忙碌拒绝与显式取消（复用 brainlink 直喂） ---- */
         {
 #define BL_BUILD_TASK(fld, req, tgt, tol, rate, period) do {            \

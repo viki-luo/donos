@@ -16,11 +16,13 @@
 #include "../../kernel/include/syscall.h"
 #include "../../kernel/include/context.h"
 #include <stdint.h>
+#include <stdbool.h>
 
 /* 由 kernel/syscall.c 提供。 */
 int64_t kernel_syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5,
                                 uint64_t a6);
+bool kernel_ctx_wait_park(void *frame);
 
 /* 由 kernel/context.c 提供：sys_yield 的让出路径（不返回到本调用帧）。 */
 void kernel_ctx_yield(void *frame);
@@ -37,6 +39,12 @@ void syscall_dispatch(uint64_t *base)
         uint64_t a6 = base[3];    /* R9:  +24 */
 
         int64_t ret = kernel_syscall_dispatch(nr, a1, a2, a3, a4, a5, a6);
+
+        if (ret == DONOS_E_BLOCKED) {
+                if (kernel_ctx_wait_park(base))
+                        return;
+                ret = DONOS_E_INVAL;
+        }
 
         /* 只写返回寄存器；其他 GPR 由 isr_common 原样弹回。 */
         base[9] = (uint64_t)ret;

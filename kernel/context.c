@@ -9,6 +9,9 @@
  */
 #include "context.h"
 #include "user.h"
+#include "endpoint.h"
+#include "time.h"
+#include "user_copy.h"
 
 #include <stddef.h>
 
@@ -56,6 +59,10 @@ void kernel_ctx_init(void)
                 table[i].user_rip = 0;
                 table[i].user_rsp = 0;
                 table[i].priv = 0;
+                table[i].wait_endpoint = 0;
+                table[i].wait_deadline_ns = 0;
+                table[i].wait_output_va = 0;
+                table[i].wait_output_size = 0;
         }
         next_id = 1;
         boot_ctx.state = KERNEL_CTX_RUNNING;
@@ -68,6 +75,10 @@ void kernel_ctx_init(void)
         boot_ctx.user_rip = 0;
         boot_ctx.user_rsp = 0;
         boot_ctx.priv = 0;
+        boot_ctx.wait_endpoint = 0;
+        boot_ctx.wait_deadline_ns = 0;
+        boot_ctx.wait_output_va = 0;
+        boot_ctx.wait_output_size = 0;
         current = &boot_ctx;
         initialised = true;
 
@@ -104,6 +115,10 @@ static kernel_context_t *ctx_take_slot(void)
                 c->user_rsp = 0;
                 c->priv = 0;
                 c->run_ticks = 0;
+                c->wait_endpoint = 0;
+                c->wait_deadline_ns = 0;
+                c->wait_output_va = 0;
+                c->wait_output_size = 0;
                 return c;
         }
         return 0;
@@ -125,7 +140,8 @@ static bool stack_range_ok(const void *stack_base, uint64_t stack_size)
                 kernel_context_t *o = &table[i];
                 uintptr_t ob, oe;
                 if (o->state != KERNEL_CTX_READY &&
-                    o->state != KERNEL_CTX_RUNNING)
+                    o->state != KERNEL_CTX_RUNNING &&
+                    o->state != KERNEL_CTX_WAITING)
                         continue;
                 ob = (uintptr_t)o->stack_base;
                 oe = ob + (uintptr_t)o->stack_size;
@@ -254,7 +270,8 @@ bool kernel_ctx_alive(kernel_ctx_t ctx)
 {
         kernel_context_t *c = lookup(ctx);
         return c && (c->state == KERNEL_CTX_READY ||
-                     c->state == KERNEL_CTX_RUNNING);
+                     c->state == KERNEL_CTX_RUNNING ||
+                     c->state == KERNEL_CTX_WAITING);
 }
 
 bool kernel_ctx_exit_status(kernel_ctx_t ctx, int *status)
@@ -335,6 +352,10 @@ void kernel_ctx_exit(int status)
         kernel_context_t *me = current;
         me->exit_status = status;
         me->state = KERNEL_CTX_EXITED;
+        me->wait_endpoint = 0;
+        me->wait_deadline_ns = 0;
+        me->wait_output_va = 0;
+        me->wait_output_size = 0;
 
         /*
          * R1（L-02）：用户上下文退出时归还地址空间槽位与帧。
@@ -395,7 +416,8 @@ static void ctx_preempt_to_boot(kernel_context_t *me, void *frame)
                 return;
 
         me->flags |= KERNEL_CTX_F_PREEMPTED;
-        me->state = KERNEL_CTX_READY;
+        me->state = me->wait_endpoint ? KERNEL_CTX_WAITING
+                                      : KERNEL_CTX_READY;
         arch_int_set(0);
         current = &boot_ctx;
         arch_ctx_enter(&boot_ctx);
@@ -436,10 +458,62 @@ void kernel_ctx_user_tick(void *frame)
  */
 static unsigned rr_cursor;
 
+static bool ctx_wait_resolve(kernel_context_t *c)
+{
+        int64_t ready;
+        int64_t result;
+        uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES];
+
+        if (!c->wait_endpoint)
+                return true;
+        ready = kernel_endpoint_ready(c->wait_endpoint, (int64_t)c->id);
+        if (ready > 0) {
+                result = kernel_endpoint_peek(c->wait_endpoint,
+                                              (int64_t)c->id, msg);
+                if (result == 0) {
+                        if (!kernel_copyout(c->id, c->wait_output_va,
+                                            msg, c->wait_output_size))
+                                result = DONOS_E_INVAL;
+                        else
+                                result = kernel_endpoint_consume(
+                                        c->wait_endpoint, (int64_t)c->id);
+                }
+        } else if (ready < 0) {
+                result = ready;
+        } else if (kernel_now_ns() >= c->wait_deadline_ns) {
+                result = DONOS_E_TIMEOUT;
+        } else {
+                return false;
+        }
+#if defined(__x86_64__)
+        c->preempt[0] = (uint64_t)result;
+#elif defined(__riscv)
+        c->preempt[8] = (uint64_t)result;
+#endif
+        c->wait_endpoint = 0;
+        c->wait_deadline_ns = 0;
+        c->wait_output_va = 0;
+        c->wait_output_size = 0;
+        return true;
+}
+
 bool kernel_ctx_rotate(void)
 {
         if (current != &boot_ctx)
                 return false;           /* 只从引导上下文调度 */
+
+        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++) {
+                kernel_context_t *w = &table[i];
+                if (w->state != KERNEL_CTX_WAITING &&
+                    !(w->state == KERNEL_CTX_READY && w->wait_endpoint))
+                        continue;
+                if (ctx_wait_resolve(w)) {
+                        w->state = KERNEL_CTX_READY;
+                        w->flags |= KERNEL_CTX_F_PREEMPTED;
+                } else {
+                        w->state = KERNEL_CTX_WAITING;
+                }
+        }
 
         for (unsigned k = 0; k < KERNEL_CONTEXT_MAX; k++) {
                 kernel_context_t *c =
@@ -454,6 +528,44 @@ bool kernel_ctx_rotate(void)
                 return kernel_ctx_switch(c->id);
         }
         return false;
+}
+
+bool kernel_ctx_wait_prepare(uint64_t endpoint, uint64_t output_va,
+                             uint64_t output_size, uint64_t deadline_ns)
+{
+        kernel_context_t *me = current;
+
+        if (!me || me == &boot_ctx || !(me->flags & KERNEL_CTX_F_USER) ||
+            me->state != KERNEL_CTX_RUNNING || !endpoint || !output_va ||
+            output_size != KERNEL_ENDPOINT_MSG_BYTES)
+                return false;
+        me->wait_endpoint = endpoint;
+        me->wait_deadline_ns = deadline_ns;
+        me->wait_output_va = output_va;
+        me->wait_output_size = output_size;
+        return true;
+}
+
+bool kernel_ctx_wait_park(void *frame)
+{
+        kernel_context_t *me = current;
+
+        if (!me || me == &boot_ctx || !me->wait_endpoint ||
+            !(me->flags & KERNEL_CTX_F_USER) ||
+            me->state != KERNEL_CTX_RUNNING)
+                return false;
+        ctx_preempt_to_boot(me, frame);
+        return true;
+}
+
+void kernel_ctx_wake_endpoint(uint64_t endpoint)
+{
+        if (!endpoint)
+                return;
+        for (unsigned i = 0; i < KERNEL_CONTEXT_MAX; i++)
+                if (table[i].state == KERNEL_CTX_WAITING &&
+                    table[i].wait_endpoint == endpoint)
+                        table[i].state = KERNEL_CTX_READY;
 }
 
 void kernel_ctx_yield(void *frame)

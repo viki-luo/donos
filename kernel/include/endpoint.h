@@ -29,6 +29,9 @@ _Static_assert(KERNEL_ENDPOINT_QUEUE_MAX == DONOS_ABI_QUEUE_MAX,
                "endpoint queue depth must match the public ABI");
 
 void kernel_endpoint_init(void);
+#if DONOS_SELFTEST
+void kernel_endpoint_reset_for_test(void);
+#endif
 
 /* create: capacity 1..16, flags 必须为 0；成功返回世代句柄（>0）。
  * owner 为创建者上下文句柄（权限主体）。 */
@@ -41,10 +44,14 @@ int64_t kernel_endpoint_create(uint64_t capacity, uint64_t flags,
 int64_t kernel_endpoint_send(uint64_t endpoint, int64_t sender,
                              const uint8_t msg[KERNEL_ENDPOINT_MSG_BYTES]);
 
-/* wait: 单次队列检查。有消息则出队一条复制到 out 并返回 0；
- * 队空返回 E_AGAIN（timeout 的阻塞语义属后续协作等待机制，
- * 本版不做内核态睡眠——文档已如实注明）。句柄无效返回 E_INVAL。 */
+/* wait: 队列有消息则出队一条复制到 out 并返回 0；timeout==0
+ * 且队空返回 E_AGAIN。带 timeout 的阻塞 park 由 syscall/context 层完成，
+ * 本层只提供单次 peek/consume 原语。句柄无效返回 E_INVAL。 */
 int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
                              uint8_t out[KERNEL_ENDPOINT_MSG_BYTES]);
+int64_t kernel_endpoint_ready(uint64_t endpoint, int64_t receiver);
+int64_t kernel_endpoint_peek(uint64_t endpoint, int64_t receiver,
+                             uint8_t out[KERNEL_ENDPOINT_MSG_BYTES]);
+int64_t kernel_endpoint_consume(uint64_t endpoint, int64_t receiver);
 
 #endif /* DONOS_KERNEL_ENDPOINT_H */

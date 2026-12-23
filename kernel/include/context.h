@@ -42,6 +42,7 @@ typedef enum {
         KERNEL_CTX_FREE = 0,
         KERNEL_CTX_READY,
         KERNEL_CTX_RUNNING,
+        KERNEL_CTX_WAITING,
         KERNEL_CTX_EXITED,
         KERNEL_CTX_RETIRED,     /* 计数器耗尽：迁移保留值，当前实现统一拒绝创建 */
 } kernel_ctx_state_t;
@@ -79,6 +80,10 @@ typedef struct {
          * riscv64 33 项）；PREEMPTED 表示应经恢复原语而非普通入口切入。
          */
         uint64_t preempt[33];
+        uint64_t wait_endpoint;
+        uint64_t wait_deadline_ns;
+        uint64_t wait_output_va;
+        uint64_t wait_output_size;
 } kernel_context_t;
 
 #define KERNEL_CTX_F_USER        0x1u
@@ -175,6 +180,10 @@ bool kernel_ctx_rotate(void);
  * 由架构层在保存前写入帧。非用户上下文调用是无害的空操作。
  */
 void kernel_ctx_yield(void *frame);
+bool kernel_ctx_wait_prepare(uint64_t endpoint, uint64_t output_va,
+                             uint64_t output_size, uint64_t deadline_ns);
+bool kernel_ctx_wait_park(void *frame);
+void kernel_ctx_wake_endpoint(uint64_t endpoint);
 
 /* 当前上下文句柄；0 表示引导上下文（主循环）。 */
 kernel_ctx_t kernel_ctx_current(void);

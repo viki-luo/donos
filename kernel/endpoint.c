@@ -56,6 +56,14 @@ void kernel_endpoint_init(void)
         endpoint_initialized = true;
 }
 
+#if DONOS_SELFTEST
+void kernel_endpoint_reset_for_test(void)
+{
+        endpoint_initialized = false;
+        kernel_endpoint_init();
+}
+#endif
+
 /*
  * 句柄解析：三种结局各自返回明确的错误码（ABI §6）：
  *   EP_OK          → 槽位与世代一致；
@@ -201,6 +209,69 @@ int64_t kernel_endpoint_send(uint64_t endpoint, int64_t sender,
         return 0;
 }
 
+int64_t kernel_endpoint_ready(uint64_t endpoint, int64_t receiver)
+{
+        int64_t herr;
+        unsigned idx;
+        endpoint_slot_t *e;
+
+        switch (handle_lookup(endpoint, &herr)) {
+        case EP_OK: break;
+        case EP_INVAL:
+        case EP_DEAD: return herr;
+        }
+        idx = (unsigned)(endpoint & 0xFFu);
+        e = &table[idx - 1];
+        if (e->owner != receiver)
+                return DONOS_E_PERMISSION;
+        return e->count ? 1 : 0;
+}
+
+int64_t kernel_endpoint_peek(uint64_t endpoint, int64_t receiver,
+                             uint8_t out[KERNEL_ENDPOINT_MSG_BYTES])
+{
+        int64_t herr;
+        unsigned idx, k;
+        endpoint_slot_t *e;
+
+        switch (handle_lookup(endpoint, &herr)) {
+        case EP_OK: break;
+        case EP_INVAL:
+        case EP_DEAD: return herr;
+        }
+        idx = (unsigned)(endpoint & 0xFFu);
+        e = &table[idx - 1];
+        if (e->owner != receiver)
+                return DONOS_E_PERMISSION;
+        if (!e->count)
+                return DONOS_E_AGAIN;
+        for (k = 0; k < KERNEL_ENDPOINT_MSG_BYTES; k++)
+                out[k] = e->msgs[e->head][k];
+        return 0;
+}
+
+int64_t kernel_endpoint_consume(uint64_t endpoint, int64_t receiver)
+{
+        int64_t herr;
+        unsigned idx;
+        endpoint_slot_t *e;
+
+        switch (handle_lookup(endpoint, &herr)) {
+        case EP_OK: break;
+        case EP_INVAL:
+        case EP_DEAD: return herr;
+        }
+        idx = (unsigned)(endpoint & 0xFFu);
+        e = &table[idx - 1];
+        if (e->owner != receiver)
+                return DONOS_E_PERMISSION;
+        if (!e->count)
+                return DONOS_E_AGAIN;
+        e->head = (e->head + 1) % e->capacity;
+        e->count--;
+        return 0;
+}
+
 int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
                              uint8_t out[KERNEL_ENDPOINT_MSG_BYTES])
 {
@@ -233,7 +304,6 @@ int64_t kernel_endpoint_wait(uint64_t endpoint, int64_t receiver,
         e->count--;
         return 0;
 }
-
 
 
 

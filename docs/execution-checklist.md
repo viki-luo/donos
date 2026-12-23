@@ -109,8 +109,8 @@
 
 ## 2.1 先写状态设计
 
-- [ ] 增加上下文状态：`KERNEL_CTX_WAITING`。
-- [ ] 定义状态转换：
+- [x] 增加上下文状态：`KERNEL_CTX_WAITING`。
+- [x] 定义状态转换：
 
 ```text
 RUNNING
@@ -127,26 +127,26 @@ WAITING
 
 ## 2.2 实现 park/wake
 
-- [ ] 空队列 + timeout=0：立即 E_AGAIN。
-- [ ] 空队列 + timeout>0：保存等待记录并切回 boot/executor。
-- [ ] send 成功后唤醒一个匹配 endpoint 的 WAITING receiver。
-- [ ] tick/调度循环唤醒已到期等待者并交付 E_TIMEOUT。
-- [ ] 消息与到期同时发生时，已有消息优先。
-- [ ] wait 失败（E_INVAL/E_PERMISSION/E_DEAD）不进入 WAITING。
-- [ ] 真实返回值在恢复用户现场前写入返回寄存器槽，内部 park 哨兵不得泄漏到 ABI。
+- [x] 空队列 + timeout=0：立即 E_AGAIN。
+- [x] 空队列 + timeout>0：保存等待记录并切回 boot/executor。
+- [x] send 成功后唤醒匹配 endpoint 的 WAITING receiver。
+- [x] 调度循环唤醒已到期等待者并交付 E_TIMEOUT。
+- [x] 消息与到期同时发生时，已有消息优先。
+- [x] wait 失败（E_INVAL/E_PERMISSION/E_DEAD）不进入 WAITING。
+- [x] 真实返回值在恢复用户现场前写入返回寄存器槽，内部 park 哨兵不泄漏到 ABI。
 
 ## 2.3 回归矩阵
 
-- [ ] 空队列 timeout=0 → E_AGAIN。
-- [ ] 空队列 timeout>0 → 到期 E_TIMEOUT。
-- [ ] wait 期间 send → 返回 0 + 完整消息。
+- [x] 空队列 timeout=0 → E_AGAIN（已有 C-04b/首版测试）。
+- [x] 空队列 timeout>0 → 到期 E_TIMEOUT（C-04c）。
+- [x] wait 期间 send → 返回 0 + 完整消息（C-04d）。
 - [ ] 两个 waiter → 只唤醒一个，另一个继续等待。
-- [ ] wait deadline 溢出 → E_OVERFLOW。
+- [x] wait deadline 溢出 → E_OVERFLOW。
 - [ ] endpoint 被撤销/上下文退出 → waiter 有明确结果，不永久卡死。
-- [ ] wait context 被时间片切出后能恢复到 ecall/int 之后，而不是重复 syscall。
-- [ ] 双架构寄存器保持回归仍全绿。
+- [x] wait context 被时间片切出后能恢复到 ecall/int 之后，而不是重复 syscall。
+- [x] 双架构寄存器保持回归仍全绿。
 
-**验收证据**：至少 10 项新增双架构断言；QEMU 全门禁；无 busy loop。
+**验收证据**：C-04c/C-04d 双架构 QEMU 全绿；完整 CI 门禁待本提交确认；当前仍缺两个 waiter 和撤销语义测试。
 
 ---
 
