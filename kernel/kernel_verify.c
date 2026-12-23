@@ -31,6 +31,7 @@ extern void arch_puthex32(u32 v);
 extern void arch_puthex64(uint64_t v);
 extern uint64_t arch_ticks(void);
 extern bool arch_on_kernel_paging_root(void);
+extern void arch_user_ctx_free(kernel_context_t *c);
 
 static unsigned failures;
 
@@ -1837,6 +1838,211 @@ static const u8 CODE_U_ENDPOINT_TIMEOUT[] = {
                 check("C-04d: woken waiter receives success", yc != 0 &&
                       yc->preempt[0] == 0);
 #endif
+        }
+
+        /* ---- C-04e: two parked contexts wait; one message wakes exactly one ----
+         * 两上下文各自对一个各自所有的端点挂起等待（当前仅创建者可等待，
+         * 两个上下文无法在同一端点并发 park——第二等待者在 syscall 入口
+         * 被 E_PERMISSION 拒绝，见 C-04b）。直接机制层把两条等待记录写入
+         * 两个用户上下文，专测调度/唤醒/消解路径本身：
+         *   send 到 ep_a + wake(ep_a) → y1 被唤醒，y2 不得误唤醒；
+         *   单条消息只分配给 y1；y2 保持 WAITING 直到 deadline，
+         *   到期交付 E_TIMEOUT——都验证「只唤醒一个，另一个继续等待」。
+         * 「同一端点上两个等待者」属 capability 权限模型（第 3 优先级），
+         * 落地后应以真实并发 waiter 替换本块。 */
+        kernel_endpoint_reset_for_test();
+        {
+                kernel_ctx_t y1 = kernel_ctx_create_user(
+                        KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                        ustack_life, sizeof ustack_life);
+                kernel_ctx_t y2 = kernel_ctx_create_user(
+                        KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                        ustack[2], sizeof ustack[2]);
+                kernel_context_t *c1 = y1 ? kernel_ctx_inspect(y1) : 0;
+                kernel_context_t *c2 = y2 ? kernel_ctx_inspect(y2) : 0;
+                uint8_t raw[KERNEL_ENDPOINT_MSG_BYTES];
+                donos_message_v1 msg;
+                unsigned k;
+                int64_t ep_a = 0, ep_b = 0;
+                uint64_t deadline = 0;
+                int send_rc = -256;
+                int got_msg = -1;
+
+                check("C-04e: two waiter contexts created",
+                      y1 != 0 && y2 != 0 && c1 != 0 && c2 != 0);
+                ep_a = kernel_endpoint_create(1, 0, (int64_t)y1);
+                ep_b = kernel_endpoint_create(1, 0, (int64_t)y2);
+                check("C-04e: both endpoints created", ep_a > 0 && ep_b > 0);
+                deadline = kernel_now_ns() + 10000000ULL;   /* 10 ms */
+
+                if (ep_a > 0 && ep_b > 0 && c1 && c2) {
+                        c1->wait_endpoint = (uint64_t)ep_a;
+                        c1->wait_deadline_ns = deadline;
+                        c1->wait_output_va = KERNEL_USER_STACK_VA + 0x800;
+                        c1->wait_output_size = KERNEL_ENDPOINT_MSG_BYTES;
+                        c1->state = KERNEL_CTX_WAITING;
+                        c2->wait_endpoint = (uint64_t)ep_b;
+                        c2->wait_deadline_ns = deadline;
+                        c2->wait_output_va = KERNEL_USER_STACK_VA + 0x800;
+                        c2->wait_output_size = KERNEL_ENDPOINT_MSG_BYTES;
+                        c2->state = KERNEL_CTX_WAITING;
+                }
+                check("C-04e: both waiters parked",
+                      c1 && c2 &&
+                      c1->state == KERNEL_CTX_WAITING &&
+                      c2->state == KERNEL_CTX_WAITING);
+
+                msg.abi_version = DONOS_ABI_VERSION;
+                msg.size_bytes = sizeof(msg);
+                msg.sequence = 0;
+                msg.source = 0;
+                msg.destination = (uint64_t)ep_a;
+                msg.issued_at_ns = 0;
+                msg.kind = DONOS_ABI_MESSAGE_OPAQUE;
+                msg.flags = 0;
+                for (k = 0; k < 12; k++)
+                        msg.payload[k] = 0;
+                msg.payload[0] = 0xC04EL;
+                for (k = 0; k < sizeof(msg); k++)
+                        raw[k] = ((const uint8_t *)&msg)[k];
+                send_rc = kernel_endpoint_send((uint64_t)ep_a,
+                                               (int64_t)y1, raw);
+                check("C-04e: single send is accepted", send_rc == 0);
+                kernel_ctx_wake_endpoint((uint64_t)ep_a);
+                check("C-04e: wake wakes y1 but not y2",
+                      c1 && c2 &&
+                      c1->state == KERNEL_CTX_READY &&
+                      c2->state == KERNEL_CTX_WAITING);
+
+                /* 一次轮转：恰好一名等待者拿到消息 */
+                kernel_ctx_rotate();
+#if defined(__riscv)
+                got_msg = (c1 && c1->state == KERNEL_CTX_READY &&
+                           c1->preempt[8] == 0) ? 1 : 0;
+#elif defined(__x86_64__)
+                got_msg = (c1 && c1->state == KERNEL_CTX_READY &&
+                           c1->preempt[0] == 0) ? 1 : 0;
+#endif
+                check("C-04e: exactly one waiter is woken with the message",
+                      got_msg == 1 &&
+                      c2 && c2->state == KERNEL_CTX_WAITING);
+                {
+                        const u8 *dp = c1 ? (const u8 *)arch_user_frame(
+                                (unsigned)c1->priv, 1) : 0;
+                        const donos_message_v1 *m = (const donos_message_v1 *)
+                                (dp + 0x800);
+                        check("C-04e: delivered message is intact and sent "
+                              "once",
+                              dp != 0 && m->sequence == 1 &&
+                              m->payload[0] == 0xC04EL &&
+                              m->source == (uint64_t)y1 &&
+                              m->destination == (uint64_t)ep_a);
+                        check("C-04e: the endpoint queue is drained",
+                              ep_a > 0 &&
+                              kernel_endpoint_ready((uint64_t)ep_a,
+                                                    (int64_t)y1) == 0);
+                }
+
+                /* 再一次轮转：y1 已无等待记录（跳过），y2 仍 WAITING */
+                kernel_ctx_rotate();
+                check("C-04e: the other waiter keeps waiting",
+                      c2 && c2->state == KERNEL_CTX_WAITING);
+
+                /* 到期后 y2 应得到 E_TIMEOUT，而不是永久挂起 */
+                for (k = 0; k < 400 && c2 &&
+                            c2->state == KERNEL_CTX_WAITING; k++) {
+                        kernel_ctx_rotate();
+                        if (c2->state == KERNEL_CTX_WAITING) {
+#if defined(__x86_64__)
+                                __asm__ volatile("hlt");
+#elif defined(__riscv)
+                                __asm__ volatile("wfi");
+#endif
+                        }
+                }
+                check("C-04e: the other waiter is resolved at its deadline "
+                      "(no permanent hang)",
+                      c2 && c2->state == KERNEL_CTX_READY);
+#if defined(__riscv)
+                check("C-04e: waiter resolved at deadline receives E_TIMEOUT",
+                      c2 && c2->preempt[8] == (u64)(int64_t)DONOS_E_TIMEOUT);
+#elif defined(__x86_64__)
+                check("C-04e: waiter resolved at deadline receives E_TIMEOUT",
+                      c2 && c2->preempt[0] == (u64)(int64_t)DONOS_E_TIMEOUT);
+#endif
+                check("C-04e: the deadline endpoint still has no message",
+                      ep_b > 0 &&
+                      kernel_endpoint_ready((uint64_t)ep_b,
+                                            (int64_t)y2) == 0);
+
+                /* 机制级上下文从未进入用户态（无 preempt 帧可恢复），
+                 * 按 kernel_ctx_exit 的语义手动退役：状态清理 + 帧池归还。 */
+                if (c1) {
+                        if (c1->flags & KERNEL_CTX_F_USER)
+                                arch_user_ctx_free(c1);
+                        c1->state = KERNEL_CTX_EXITED;
+                        c1->wait_endpoint = 0;
+                        c1->wait_deadline_ns = 0;
+                        c1->wait_output_va = 0;
+                        c1->wait_output_size = 0;
+                }
+                if (c2) {
+                        if (c2->flags & KERNEL_CTX_F_USER)
+                                arch_user_ctx_free(c2);
+                        c2->state = KERNEL_CTX_EXITED;
+                        c2->wait_endpoint = 0;
+                        c2->wait_deadline_ns = 0;
+                        c2->wait_output_va = 0;
+                        c2->wait_output_size = 0;
+                }
+        }
+
+        /* ---- C-04f: endpoint disappears while a waiter is parked → the
+         * waiter exits with a clear result instead of hanging forever.
+         * 产品暂无 endpoint 撤销 API：用 reset_for_test（测试专用，仅
+         * selftest）模拟「端点表消失/世代失效」，验证 park 路径下 waiter
+         * 的结果明确（E_DEAD）、内核仍然活跃。 */
+        kernel_endpoint_reset_for_test();
+        {
+                kernel_ctx_t y = kernel_ctx_create_user(
+                        KERNEL_USER_CODE_VA, KERNEL_USER_STACK_TOP,
+                        ustack_life, sizeof ustack_life);
+                kernel_context_t *yc = y ? kernel_ctx_inspect(y) : 0;
+                void *code = yc ? arch_user_frame((unsigned)yc->priv, 0) : 0;
+                unsigned k;
+                int st = -256, ustat = -256;
+
+                for (k = 0; code && k < sizeof CODE_U_ENDPOINT_TIMEOUT; k++)
+                        ((u8 *)code)[k] = CODE_U_ENDPOINT_TIMEOUT[k];
+                check("C-04f: waiter probe context created",
+                      y != 0 && kernel_ctx_make_preemptable(y));
+                kernel_ctx_switch(y);
+                check("C-04f: waiter parked (REAL syscall park)",
+                      yc != 0 && yc->state == KERNEL_CTX_WAITING);
+
+                /* 端点表消失：处于 WAITING 的 waiter 指向的端点失效 */
+                kernel_endpoint_reset_for_test();
+
+                for (k = 0; k < 64 && kernel_ctx_alive(y); k++)
+                        kernel_ctx_rotate();
+                st = (!kernel_ctx_alive(y) && kernel_ctx_exit_status(y, &ustat))
+                        ? ustat : -256;
+                check("C-04f: waiter exits after endpoint loss", st == 0);
+#if defined(__riscv)
+                check("C-04f: waiter receives E_DEAD",
+                      yc != 0 && yc->preempt[8] ==
+                              (u64)(int64_t)DONOS_E_DEAD);
+#elif defined(__x86_64__)
+                check("C-04f: waiter receives E_DEAD",
+                      yc != 0 && yc->preempt[0] ==
+                              (u64)(int64_t)DONOS_E_DEAD);
+#endif
+                {
+                        int64_t ep = kernel_endpoint_create(
+                                1, 0, (int64_t)y);
+                        check("C-04f: kernel table usable after reset",
+                              ep > 0);
+                }
         }
 
         /* ---- P2-3b. 协议忙碌拒绝与显式取消（复用 brainlink 直喂） ---- */

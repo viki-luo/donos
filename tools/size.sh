@@ -34,10 +34,14 @@ if [ "$SELFTEST" = "1" ]; then
         # wiring + C-04c/d probes）按 CI 实测再上调：x86 load 401,428 /
         # static 266,240；rv load 321,696 / static 262,144。预算按页对齐
         # 上调，仍保留余量捕捉意外膨胀。
-        X86_LOAD_MAX=$((396 * 1024))
+        # C-04e/C-04f（two-waiter wake + endpoint-loss resolution，12+5 项断言）
+        # 再上调：本地 clang 23 实测 x86 load 413,716 / rv load 334,008；
+        # CI 基线值（401,428 / 321,696）来自 clang 18，故本地增量略高于 CI，
+        # 注释保留本地实测值。预算按页对齐上调并保留余量。
+        X86_LOAD_MAX=$((412 * 1024))
         X86_STATIC_MAX=$((268 * 1024))
         X86_STACK_MAX=$((64 * 1024))
-        RV_LOAD_MAX=$((316 * 1024))
+        RV_LOAD_MAX=$((330 * 1024))
         RV_STATIC_MAX=$((256 * 1024))
         RV_STACK_MAX=$((72 * 1024))
         BUILD_SUBDIR="selftest"
